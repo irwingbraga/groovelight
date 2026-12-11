@@ -289,8 +289,11 @@ public sealed class LibraryScanner(LibraryDatabase database, ArtworkCache artwor
             });
         }
         var now = DateTime.UtcNow;
+        var changedSongs = summary.Added + summary.Updated + summary.Removed > 0;
         database.Write(db =>
         {
+            // Songs that came, went or changed can move albums between Artists and Composers.
+            if (changedSongs) LibraryQueries.RefreshComposerGroups(db);
             if (scope is ScanScope.Full) db.Execute("UPDATE libraryRoot SET lastScanAt = ?, lastFullScanAt = ? WHERE id = ?", now, now, rootId);
             else db.Execute("UPDATE libraryRoot SET lastScanAt = ? WHERE id = ?", now, rootId);
         });

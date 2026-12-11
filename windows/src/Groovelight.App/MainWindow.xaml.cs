@@ -312,6 +312,7 @@ public sealed partial class MainWindow : Window
             Child = badge, Padding = new Thickness(16, 10, 16, 10), CornerRadius = new CornerRadius(20),
             Background = Ui.Brush("AcrylicInAppFillColorDefaultBrush"), BorderBrush = Ui.Brush("CardStrokeColorDefaultBrush"), BorderThickness = new Thickness(1),
             Shadow = new ThemeShadow(), Translation = new System.Numerics.Vector3(0, 0, 16),
+        PageKind.Composers => new ArtistsPage(ArtistKind.Composers),
         });
     }
 

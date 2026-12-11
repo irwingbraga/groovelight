@@ -3,7 +3,7 @@ using Groovelight.Core.Library;
 namespace Groovelight.Model;
 
 /// <summary>The pages of the navigation pane (the Mac's sidebar items).</summary>
-public enum PageKind { Search, Home, RecentlyAdded, Artists, Albums, Songs, Genres, Shelf, AllPlaylists, LovedSongs, Playlist, Device }
+public enum PageKind { Search, Home, RecentlyAdded, Artists, Composers, Albums, Songs, Genres, Shelf, AllPlaylists, LovedSongs, Playlist, Device }
 
 /// <summary>A navigation pane item: a page, a playlist (by id) or a device (by id).</summary>
 public sealed record SidebarItem(PageKind Kind, long PlaylistId = 0, string? DeviceId = null)
@@ -12,6 +12,8 @@ public sealed record SidebarItem(PageKind Kind, long PlaylistId = 0, string? Dev
     public static readonly SidebarItem Home = new(PageKind.Home);
     public static readonly SidebarItem RecentlyAdded = new(PageKind.RecentlyAdded);
     public static readonly SidebarItem Artists = new(PageKind.Artists);
+    /// <summary>Classical music by composer (albums listed there are not in Artists).</summary>
+    public static readonly SidebarItem Composers = new(PageKind.Composers);
     public static readonly SidebarItem Albums = new(PageKind.Albums);
     public static readonly SidebarItem Songs = new(PageKind.Songs);
     public static readonly SidebarItem Genres = new(PageKind.Genres);

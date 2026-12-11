@@ -59,34 +59,54 @@ public sealed partial class SelectableList<T> : UserControl where T : notnull
     }
 }
 
-/// <summary>The Artists page: the artist list column and the selected artist's page.</summary>
+/// <summary>Artists, or the composers classical albums are listed under.</summary>
+public enum ArtistKind { Artists, Composers }
+
+/// <summary>
+/// The Artists page: the artist list column and the selected artist's page. The same page lists the composers on the
+/// Composers page.
+/// </summary>
 public sealed partial class ArtistsPage : PageView
 {
+    private readonly ArtistKind kind;
     private readonly SelectableList<ArtistSummary> list;
     private readonly Border detail = new();
     private Dictionary<string, string> photos = [];
     private ArtistDetailView? shown;
 
-    public ArtistsPage()
+    private string? Selected
     {
+        get => kind == ArtistKind.Artists ? Model.SelectedArtist : Model.SelectedComposer;
+        set { if (kind == ArtistKind.Artists) Model.SelectedArtist = value; else Model.SelectedComposer = value; }
+    }
+
+    public ArtistsPage(ArtistKind kind = ArtistKind.Artists)
+    {
+        this.kind = kind;
         list = new SelectableList<ArtistSummary>(artist => artist.Name, ArtistRow);
-        list.Selected += artist => Model.SelectedArtist = artist.Name;
+        list.Selected += artist => Selected = artist.Name;
         var grid = Ui.Grid("250,*");
         var column = new Border { Child = list, BorderThickness = new Thickness(0, 0, 1, 0), BorderBrush = Ui.Brush("DividerStrokeColorDefaultBrush") };
         grid.Children.Add(column);
         grid.Children.Add(detail.At(1));
         Content = grid;
-        // Compilations first, like Music, when the library has any.
-        Observations.Add(Model.Database, db => new[] { db.Compilations() }.OfType<ArtistSummary>().Concat(db.Artists()).ToList(), artists =>
+        // Compilations first, like Music, when the library has any. Classical albums listed by composer are on Composers.
+        Observations.Add(Model.Database, db => kind == ArtistKind.Composers ? db.Composers()
+            : new[] { db.Compilations(includingComposerAlbums: false) }.OfType<ArtistSummary>().Concat(db.Artists(includingComposerAlbums: false)).ToList(),
+            artists =>
         {
             // Names coming from other pages may differ in case, and a compilation's "Various Artists" means the compilations entry.
-            if (Model.SelectedArtist is { } wanted && !artists.Any(artist => artist.Name == wanted))
+            if (Selected is { } wanted && !artists.Any(artist => artist.Name == wanted))
             {
-                Model.SelectedArtist = artists.FirstOrDefault(artist => string.Equals(artist.Name, wanted, StringComparison.OrdinalIgnoreCase))?.Name
-                    ?? (string.Equals(wanted, "Various Artists", StringComparison.OrdinalIgnoreCase) ? artists.FirstOrDefault(artist => artist.IsCompilations)?.Name : null);
+                var match = artists.FirstOrDefault(artist => string.Equals(artist.Name, wanted, StringComparison.OrdinalIgnoreCase))?.Name
+                    ?? (kind == ArtistKind.Artists && string.Equals(wanted, "Various Artists", StringComparison.OrdinalIgnoreCase)
+                        ? artists.FirstOrDefault(artist => artist.IsCompilations)?.Name : null);
+                // A classical performer (opened from an album page) is not in the list but keeps their page.
+                if (match is not null) Selected = match;
+                else if (kind == ArtistKind.Composers || !Model.Database.Read(db => db.HasArtist(wanted))) Selected = null;
             }
-            Model.SelectedArtist ??= artists.FirstOrDefault()?.Name;
-            list.Set(artists, Model.SelectedArtist);
+            Selected ??= artists.FirstOrDefault()?.Name;
+            list.Set(artists, Selected);
             ShowSelected();
         });
         Observations.Add(Model.Database, db => db.AllArtistInfo().Select(row => (row.ArtistKey, ArtistInfo.Decode(row.Data)?.ImageHash))
@@ -97,7 +117,7 @@ public sealed partial class ArtistsPage : PageView
         Model.PropertyChanged += OnModelChanged;
     }
 
-    public override string Title => Model.SelectedArtist is { } name ? ArtistSummary.GetDisplayName(name) : "Artists";
+    public override string Title => Selected is { } name ? ArtistSummary.GetDisplayName(name) : kind.ToString();
 
     private UIElement ArtistRow(ArtistSummary artist)
     {
@@ -120,23 +140,23 @@ public sealed partial class ArtistsPage : PageView
 
     private void OnModelChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
-        if (args.PropertyName != nameof(AppModel.SelectedArtist)) return;
-        list.Select(Model.SelectedArtist);
+        if (args.PropertyName != (kind == ArtistKind.Artists ? nameof(AppModel.SelectedArtist) : nameof(AppModel.SelectedComposer))) return;
+        list.Select(Selected);
         ShowSelected();
     }
 
     private void ShowSelected()
     {
-        if (Model.SelectedArtist is not { } name)
+        if (Selected is not { } name)
         {
             shown?.Dispose();
             shown = null;
-            detail.Child = Ui.Unavailable(Glyphs.Artist, "Select an Artist");
+            detail.Child = kind == ArtistKind.Artists ? Ui.Unavailable(Glyphs.Artist, "Select an Artist") : Ui.Unavailable(Glyphs.Composer, "Select a Composer");
             return;
         }
         if (shown?.Artist == name) return;
         shown?.Dispose();
-        shown = new ArtistDetailView(name);
+        shown = new ArtistDetailView(name, kind);
         detail.Child = shown;
         MainWindow.Current?.RefreshTitle();
     }
@@ -161,9 +181,12 @@ public sealed partial class ArtistDetailView : PageView
     private ArtistInfo? info;
     private bool IsCompilations => Artist == ArtistSummary.Compilations;
 
-    public ArtistDetailView(string artist)
+    private readonly ArtistKind kind;
+
+    public ArtistDetailView(string artist, ArtistKind kind = ArtistKind.Artists)
     {
         Artist = artist;
+        this.kind = kind;
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -177,12 +200,15 @@ public sealed partial class ArtistDetailView : PageView
             Grid.SetRow(titleBlock, wide ? 0 : 1);
         };
         Content = Scroll(Ui.Column(28, header, albumsPanel), 28);
-        Observations.Add(Model.Database, db => db.Albums(AlbumSort.Year, artist).Select(album => (album, db.TracksOfAlbum(album.AlbumKey))).ToList(), value =>
+        // A composer's page has their part of each album (a recital's other composers are on their own pages).
+        Observations.Add(Model.Database, db => kind == ArtistKind.Composers
+            ? db.AlbumsOfComposer(artist).Select(album => (album, db.TracksOfAlbum(album.AlbumKey, artist))).ToList()
+            : db.Albums(AlbumSort.Year, artist).Select(album => (album, db.TracksOfAlbum(album.AlbumKey))).ToList(), value =>
         {
             albums = value;
             BuildHeader();
             albumsPanel.Children.Clear();
-            foreach (var (album, tracks) in value) albumsPanel.Children.Add(new ArtistAlbumSection(album, tracks));
+            foreach (var (album, tracks) in value) albumsPanel.Children.Add(new ArtistAlbumSection(album, tracks, showsPerformer: kind == ArtistKind.Composers));
         });
         Observations.Add(Model.Database, db => db.ArtistInfo(artist), value =>
         {
@@ -238,7 +264,8 @@ public sealed partial class ArtistDetailView : PageView
 /// <summary>An album on its artist's page: the cover on the left; title, genre and year, actions and the songs on the right.</summary>
 public sealed partial class ArtistAlbumSection : Grid
 {
-    public ArtistAlbumSection(AlbumSummary album, List<Track> tracks)
+    /// <param name="showsPerformer">On a composer's page: who plays it (the album's artist), to tell the recordings apart.</param>
+    public ArtistAlbumSection(AlbumSummary album, List<Track> tracks, bool showsPerformer = false)
     {
         var model = AppModel.Current;
         ColumnSpacing = 32;
@@ -255,6 +282,9 @@ public sealed partial class ArtistAlbumSection : Grid
         var title = Ui.Link(album.Title, () => model.ShowAlbum(album), "BodyText");
         if (title is HyperlinkButton { Content: TextBlock text }) { text.FontSize = 22; text.FontWeight = FontWeights.Bold; text.Foreground = Ui.Brush("TextFillColorPrimaryBrush"); }
         var titleColumn = Ui.Column(4, title);
+        if (showsPerformer)
+            titleColumn.Children.Add(Ui.Link(album.Artist, album.Artist == "Various Artists" ? null : () => model.ShowArtist(album.Artist), "BrandText", $"Go to {album.Artist}")
+                .With(link => { if (link is HyperlinkButton { Content: TextBlock text }) text.FontSize = 15; else if (link is TextBlock plain) plain.FontSize = 15; }));
         if (Format.Joined(album.Genre, album.Year) is { Length: > 0 } subtitle) titleColumn.Children.Add(Ui.Text(subtitle, "SecondaryText", 13));
         var actions = Ui.Row(8,
             Ui.IconButton(Glyphs.Play, "Play", () => model.PlayAlbum(album), 14, "CircleButton"),

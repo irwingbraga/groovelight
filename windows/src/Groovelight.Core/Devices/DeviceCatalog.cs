@@ -26,8 +26,12 @@ public sealed record DeviceCatalog
 {
     public const int CurrentVersion = 1;
 
+    /// <param name="Composer">
+    /// The composer the computer lists the song under (classical albums, in Composers); null: under its artist. Added after
+    /// version 1: older readers ignore it.
+    /// </param>
     public sealed record Song(long Id, string Title, string Artist, string AlbumKey, int? DiscNumber, int? TrackNumber, double Duration, string Codec,
-                              int? SampleRate, int? BitDepth, string? Genre, int? Year, string? ArtworkHash);
+                              int? SampleRate, int? BitDepth, string? Genre, int? Year, string? ArtworkHash, string? Composer = null);
 
     public sealed record Album(string Key, string Title, string Artist, int? Year, bool IsCompilation, string? ArtworkHash);
 
@@ -65,12 +69,14 @@ public sealed record DeviceCatalog
     {
         var songs = new List<Song>();
         var albums = new Dictionary<string, Album>();
+        var composers = db.ComposerGroups();
         foreach (var track in db.AllTracks())
         {
             if (track.Id is not { } id) continue;
             var artwork = track.FetchedArtworkHash ?? track.ArtworkHash;
             songs.Add(new Song(id, track.Title, track.DisplayArtist, track.AlbumKey, track.DiscNumber, track.TrackNumber, track.Duration,
-                CodecNames.RawValue(track.Format), track.SampleRate is { } rate ? (int)rate : null, track.BitDepth, track.Genre?.Trim().NonEmpty(), track.Year, artwork));
+                CodecNames.RawValue(track.Format), track.SampleRate is { } rate ? (int)rate : null, track.BitDepth, track.Genre?.Trim().NonEmpty(), track.Year, artwork,
+                composers.GetValueOrDefault(id)));
             if (!albums.TryGetValue(track.AlbumKey, out var album))
             {
                 albums[track.AlbumKey] = new Album(track.AlbumKey, track.DisplayAlbum, track.IsCompilation ? "Various Artists" : track.DisplayAlbumArtist, track.Year,
@@ -78,7 +84,7 @@ public sealed record DeviceCatalog
             }
             else if (album.ArtworkHash is null && artwork is not null) albums[track.AlbumKey] = album with { ArtworkHash = artwork };
         }
-        var artists = db.ArtistPhotos(albums.Values.Where(album => !album.IsCompilation).Select(album => album.Artist))
+        var artists = db.ArtistPhotos(albums.Values.Where(album => !album.IsCompilation).Select(album => album.Artist).Concat(composers.Values))
             .Select(pair => new DeviceSnapshot.Artist(pair.Key, pair.Value)).OrderBy(artist => artist.Name, StringComparer.Ordinal).ToList();
         return new DeviceCatalog
         {
@@ -242,7 +248,8 @@ public sealed record DeviceSnapshot
 
     public sealed record Song(long Id, string Path, string Title, string Artist, string AlbumKey, int? DiscNumber, int? TrackNumber, string? Genre, int? Year,
                               double Duration, string Codec, int? SampleRate, int? BitDepth, double? TrackGain, double? AlbumGain, double? Loudness, bool Loved,
-                              DateTime? LovedAt, int Rating, int PlayCount, DateTime? LastPlayed, DateTime DateAdded, string? Lyrics, string? ArtworkHash);
+                              DateTime? LovedAt, int Rating, int PlayCount, DateTime? LastPlayed, DateTime DateAdded, string? Lyrics, string? ArtworkHash,
+                              string? Composer = null);
 
     public sealed record Album(string Key, string Title, string Artist, int? Year, bool IsCompilation, string? ArtworkHash);
 
@@ -280,6 +287,8 @@ public sealed record DeviceSnapshot
         codecs ??= new Dictionary<long, string>();
         var songs = new List<Song>();
         var albums = new Dictionary<string, Album>();
+        // Classical songs: the composer they are listed under, for the phone apps' Composers (they have no tags to decide from).
+        var composers = db.ComposerGroups();
         foreach (var track in db.TracksWithIds(paths.Keys))
         {
             if (track.Id is not { } id || !paths.TryGetValue(id, out var path)) continue;
@@ -289,7 +298,7 @@ public sealed record DeviceSnapshot
             songs.Add(new Song(id, path, track.Title, track.DisplayArtist, track.AlbumKey, track.DiscNumber, track.TrackNumber, track.Genre?.Trim().NonEmpty(), track.Year,
                 track.Duration, codec ?? CodecNames.RawValue(track.Format), track.SampleRate is { } rate ? (int)(lossy?.OutputRate(rate) ?? rate) : null,
                 lossy is null ? track.BitDepth : null, track.ReplayGainTrackGain, track.ReplayGainAlbumGain, track.Loudness, track.IsLoved, track.LovedAt, track.Rating,
-                track.PlayCount, track.LastPlayedAt, track.DateAdded, track.DisplayLyrics(), artwork));
+                track.PlayCount, track.LastPlayedAt, track.DateAdded, track.DisplayLyrics(), artwork, composers.GetValueOrDefault(id)));
             if (!albums.TryGetValue(track.AlbumKey, out var album))
                 albums[track.AlbumKey] = new Album(track.AlbumKey, track.DisplayAlbum, track.IsCompilation ? "Various Artists" : track.DisplayAlbumArtist, track.Year, track.IsCompilation, artwork);
             else if (album.ArtworkHash is null && artwork is not null) albums[track.AlbumKey] = album with { ArtworkHash = artwork };
@@ -318,7 +327,8 @@ public sealed record DeviceSnapshot
             // Song credits only for songs that are there.
             credits.AddRange(rows.Where(credit => credit.TrackId is not { } songId || paths.ContainsKey(songId)));
         }
-        var names = albums.Values.Where(album => !album.IsCompilation).Select(album => album.Artist).Concat(songs.Select(song => song.Artist)).ToHashSet();
+        var names = albums.Values.Where(album => !album.IsCompilation).Select(album => album.Artist).Concat(songs.Select(song => song.Artist))
+                          .Concat(songs.Select(song => song.Composer).OfType<string>()).ToHashSet();
         var artists = db.ArtistPhotos(names).Select(pair => new Artist(pair.Key, pair.Value)).OrderBy(artist => artist.Name, StringComparer.Ordinal).ToList();
         return new DeviceSnapshot
         {

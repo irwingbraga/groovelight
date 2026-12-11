@@ -200,7 +200,20 @@ internal static class Migrations
         ("v14-dailyPick", [
             """CREATE TABLE "dailyPick" ("day" INTEGER NOT NULL, "kind" TEXT NOT NULL, "key" TEXT NOT NULL, "reason" TEXT, PRIMARY KEY ("day", "kind"))""",
         ]),
+        // The composer a classical song is listed under (null: listed under its artist), kept up to date by
+        // RefreshComposerGroups, and how an album is listed when chosen on its page.
+        ("v15-composers", [
+            """ALTER TABLE "track" ADD COLUMN "composerGroup" TEXT""",
+            """CREATE INDEX "track_on_composerGroup" ON "track"("composerGroup")""",
+            """CREATE TABLE "albumGrouping" ("albumKey" TEXT PRIMARY KEY NOT NULL, "mode" TEXT NOT NULL)""",
+        ]),
     ];
+
+    /// <summary>Work on the data a migration needs after its statements (as the Mac's migrations do in code).</summary>
+    private static readonly Dictionary<string, Action<SqliteConnection>> DataSteps = new()
+    {
+        ["v15-composers"] = LibraryQueries.RefreshComposerGroups,
+    };
 
     public static IReadOnlyList<string> Identifiers => All.Select(migration => migration.Id).ToList();
 
@@ -215,6 +228,7 @@ internal static class Migrations
             try
             {
                 foreach (var statement in statements) connection.Execute(statement);
+                if (DataSteps.TryGetValue(id, out var step)) step(connection);
                 connection.Execute("INSERT INTO grdb_migrations (identifier) VALUES (?)", id);
                 connection.Execute("COMMIT");
             }

@@ -53,24 +53,120 @@ public static class LibraryQueries
     public static List<AlbumSummary> RecentlyAddedAlbums(this SqliteConnection db, int limit = 60) =>
         db.Albums(AlbumSort.RecentlyAdded).Take(limit).ToList();
 
-    public static List<ArtistSummary> Artists(this SqliteConnection db) => db.Query($"""
+    /// <summary>
+    /// Artists by album artist. <paramref name="includingComposerAlbums"/> false leaves out the songs of classical albums
+    /// listed under their composers (the Artists page, beside Composers); other uses (links, pickers) keep everyone.
+    /// </summary>
+    public static List<ArtistSummary> Artists(this SqliteConnection db, bool includingComposerAlbums = true) => db.Query($"""
         SELECT {ArtistNameSql} AS name,
                COUNT(DISTINCT albumKey) AS albumCount,
                COUNT(*) AS trackCount,
                MAX(artworkHash) AS artworkHash
         FROM track
-        WHERE isCompilation = 0
+        WHERE isCompilation = 0{(includingComposerAlbums ? "" : " AND composerGroup IS NULL")}
         GROUP BY {ArtistNameSql} COLLATE NOCASE
         ORDER BY name COLLATE NOCASE
         """, Records.ReadArtist);
 
-    /// <summary>The "Compilations" entry for the artist list, or null when the library has no compilation albums.</summary>
-    public static ArtistSummary? Compilations(this SqliteConnection db) => db.QueryOne("""
+    /// <summary>
+    /// The "Compilations" entry for the artist list, or null when the library has no compilation albums
+    /// (<paramref name="includingComposerAlbums"/> as for <see cref="Artists"/>).
+    /// </summary>
+    public static ArtistSummary? Compilations(this SqliteConnection db, bool includingComposerAlbums = true) => db.QueryOne($"""
         SELECT COUNT(DISTINCT albumKey) AS albumCount, COUNT(*) AS trackCount, MAX(artworkHash) AS artworkHash
-        FROM track WHERE isCompilation = 1
+        FROM track WHERE isCompilation = 1{(includingComposerAlbums ? "" : " AND composerGroup IS NULL")}
         """, row => row.Get<int>("trackCount") > 0
             ? new ArtistSummary(ArtistSummary.Compilations, row.Get<int>("albumCount"), row.Get<int>("trackCount"), row.Get<string>("artworkHash"))
             : null);
+
+    // MARK: Composers
+
+    /// <summary>Composers of the classical albums, for the Composers page (an album with several is under each).</summary>
+    public static List<ArtistSummary> Composers(this SqliteConnection db) => db.Query("""
+        SELECT composerGroup AS name,
+               COUNT(DISTINCT albumKey) AS albumCount,
+               COUNT(*) AS trackCount,
+               MAX(artworkHash) AS artworkHash
+        FROM track
+        WHERE composerGroup IS NOT NULL
+        GROUP BY composerGroup
+        ORDER BY name COLLATE NOCASE
+        """, Records.ReadArtist);
+
+    /// <summary>The composer each song is listed under, for the songs that are (sent to the phone apps).</summary>
+    public static Dictionary<long, string> ComposerGroups(this SqliteConnection db)
+    {
+        var result = new Dictionary<long, string>();
+        foreach (var (id, composer) in db.Query("SELECT id, composerGroup FROM track WHERE composerGroup IS NOT NULL",
+                                                row => (row.Get<long>("id"), row.Required<string>("composerGroup"))))
+            result.TryAdd(id, composer);
+        return result;
+    }
+
+    /// <summary>Whether any album is listed by composer (Composers shows in the navigation pane only then).</summary>
+    public static bool HasComposers(this SqliteConnection db) =>
+        db.Scalar<long>("SELECT EXISTS (SELECT 1 FROM track WHERE composerGroup IS NOT NULL)") != 0;
+
+    /// <summary>Albums with music by <paramref name="composer"/>, oldest first.</summary>
+    public static List<AlbumSummary> AlbumsOfComposer(this SqliteConnection db, string composer) => db.Query($"""
+        SELECT albumKey,
+               COALESCE(NULLIF(MAX(album), ''), 'Unknown Album') AS title,
+               {AlbumArtistSql} AS artist,
+               MAX(year) AS year,
+               MAX(genre) AS genre,
+               COUNT(*) AS trackCount,
+               SUM(duration) AS duration,
+               MAX(artworkHash) AS artworkHash,
+               MIN(dateAdded) AS dateAdded
+        FROM track
+        WHERE albumKey IN (SELECT albumKey FROM track WHERE composerGroup = ?)
+        GROUP BY albumKey
+        ORDER BY year, title COLLATE NOCASE
+        """, Records.ReadAlbum, composer);
+
+    /// <summary>An album's songs by <paramref name="composer"/> (a recital's other composers' are on their own pages).</summary>
+    public static List<Track> TracksOfAlbum(this SqliteConnection db, string albumKey, string composer) => db.FetchTracks("""
+        SELECT * FROM track WHERE albumKey = ? AND composerGroup = ?
+        ORDER BY discNumber, trackNumber, title COLLATE NOCASE
+        """, albumKey, composer);
+
+    /// <summary>The composers an album is listed under (none when it is listed under its artist).</summary>
+    public static List<string> ComposersOfAlbum(this SqliteConnection db, string albumKey) => db.Column<string>("""
+        SELECT composerGroup FROM track WHERE albumKey = ? AND composerGroup IS NOT NULL
+        GROUP BY composerGroup ORDER BY MIN(discNumber), MIN(trackNumber)
+        """, albumKey);
+
+    /// <summary>
+    /// Whether any song is listed under <paramref name="name"/> as its artist (classical performers too, whose albums are
+    /// under their composers): their page still opens from an album page.
+    /// </summary>
+    public static bool HasArtist(this SqliteConnection db, string name) =>
+        db.Scalar<long>($"SELECT EXISTS (SELECT 1 FROM track WHERE {ArtistNameSql} = ? COLLATE NOCASE)", name) != 0;
+
+    /// <summary>How an album was chosen to be listed on its page (null: from its tags).</summary>
+    public static ClassicalGrouping.Mode? AlbumGrouping(this SqliteConnection db, string albumKey) =>
+        ClassicalGrouping.ParseMode(db.Column<string>("SELECT mode FROM albumGrouping WHERE albumKey = ?", albumKey).FirstOrDefault());
+
+    /// <summary>Works out again which songs are listed under which composer (after scans, fixes and overrides).</summary>
+    public static void RefreshComposerGroups(SqliteConnection db)
+    {
+        var rows = db.Query($"SELECT id, albumKey, genre, composer, composerGroup, {ArtistNameSql} AS artistName FROM track", row =>
+            (Song: new ClassicalGrouping.Song(row.Get<long>("id"), row.Required<string>("albumKey"), row.Get<string>("genre"),
+                                              row.Get<string>("composer"), row.Required<string>("artistName")),
+             Current: row.Get<string>("composerGroup")));
+        var overrides = new Dictionary<string, ClassicalGrouping.Mode>();
+        foreach (var (key, mode) in db.Query("SELECT albumKey, mode FROM albumGrouping",
+                                             row => (row.Required<string>("albumKey"), ClassicalGrouping.ParseMode(row.Get<string>("mode")))))
+        {
+            if (mode is { } value) overrides.TryAdd(key, value);
+        }
+        var groups = ClassicalGrouping.Groups(rows.Select(row => row.Song).ToList(), overrides);
+        foreach (var (song, current) in rows)
+        {
+            var wanted = groups.GetValueOrDefault(song.Id);
+            if (current != wanted) db.Execute("UPDATE track SET composerGroup = ? WHERE id = ?", wanted, song.Id);
+        }
+    }
 
     public static List<string> Genres(this SqliteConnection db) => db.Column<string>("""
         SELECT DISTINCT TRIM(genre) AS g FROM track WHERE genre IS NOT NULL AND TRIM(genre) != ''

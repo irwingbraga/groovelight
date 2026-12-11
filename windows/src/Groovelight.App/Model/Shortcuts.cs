@@ -8,7 +8,7 @@ namespace Groovelight.Model;
 public enum ShortcutAction
 {
     PlayPause, Next, Previous, SkipForward, SkipBack, VolumeUp, VolumeDown, Mute, Shuffle, CycleRepeat, Love, GoToCurrentSong,
-    Search, Home, RecentlyAdded, Artists, Albums, Songs, Genres, Shelf, AllPlaylists, LovedSongs, Back,
+    Search, Home, RecentlyAdded, Artists, Composers, Albums, Songs, Genres, Shelf, AllPlaylists, LovedSongs, Back,
     NowPlaying, Lyrics, UpNext, Visualizer, Equalizer, MainWindow, BiggerCovers, SmallerCovers, DefaultCoverSize,
     NewPlaylist, NewSmartPlaylist, ImportMusic, AddFolder, FetchMissingInfo, BackUp,
 }

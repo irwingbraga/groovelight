@@ -26,6 +26,9 @@ public sealed class NavigationPane
     private List<PlaylistSummary> playlists = [];
     private readonly Dictionary<string, BitmapImage> coverIcons = [];
     private bool updating;
+    private readonly NavigationViewItem composers = Item("Composers", SidebarItem.Composers, Glyphs.Composer);
+    /// <summary>Whether the library has classical albums listed by composer (Composers shows only then).</summary>
+    private bool hasComposers;
 
     /// <summary>Devices to list (filled in by device sync): id, name, icon glyph, and the item's extra content.</summary>
     public static Func<IReadOnlyList<(string Id, string Name, string Glyph, Action<NavigationViewItem> Configure)>>? Devices { get; set; }
@@ -45,6 +48,7 @@ public sealed class NavigationPane
             new NavigationViewItemHeader { Content = "Library" },
             Item("Recently Added", SidebarItem.RecentlyAdded, Glyphs.Clock),
             Item("Artists", SidebarItem.Artists, Glyphs.Artist),
+            composers,
             Item("Albums", SidebarItem.Albums, Glyphs.Album),
             Item("Songs", SidebarItem.Songs, Glyphs.Songs),
             Item("Genres", SidebarItem.Genres, Glyphs.Genres),
@@ -88,6 +92,12 @@ public sealed class NavigationPane
             playlists = value;
             Rebuild();
         });
+        new Observation<bool>(Model.Database, db => db.HasComposers(), value =>
+        {
+            if (value == hasComposers) return;
+            hasComposers = value;
+            Rebuild();
+        });
         DevicesChanged += Rebuild;
         Rebuild();
     }
@@ -100,7 +110,11 @@ public sealed class NavigationPane
     {
         updating = true;
         view.MenuItems.Clear();
-        foreach (var item in fixedTop) view.MenuItems.Add(item);
+        foreach (var item in fixedTop)
+        {
+            if (item == composers && !hasComposers && Model.Selection.Kind != PageKind.Composers) continue;
+            view.MenuItems.Add(item);
+        }
         var devices = Devices?.Invoke() ?? [];
         if (devices.Count > 0)
         {

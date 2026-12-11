@@ -93,11 +93,37 @@ public sealed partial class LibraryDatabase
             track.SetOverrides(asOverrides ? (track.GetOverrides() ?? new TrackMetadata()).Merging(metadata) : null);
             db.Update(track);
         }
+        // A new genre or composer can move an album between Artists and Composers.
+        if (changes.Count > 0) LibraryQueries.RefreshComposerGroups(db);
+    });
+
+    /// <summary>Lists an album under its composers or its artist, whatever its tags say (null: back to deciding from them).</summary>
+    public void SetAlbumGrouping(ClassicalGrouping.Mode? mode, string albumKey) => Write(db =>
+    {
+        if (mode is { } value)
+            db.Execute("INSERT OR REPLACE INTO albumGrouping (albumKey, mode) VALUES (?, ?)", albumKey, ClassicalGrouping.RawValue(value));
+        else
+            db.Execute("DELETE FROM albumGrouping WHERE albumKey = ?", albumKey);
+        LibraryQueries.RefreshComposerGroups(db);
     });
 
     /// <summary>Records the file's new size and date after Groovelight rewrote its tags, so the scanner does not reread it.</summary>
     public void UpdateFileInfo(long trackId, long fileSize, DateTime modifiedAt) =>
         Write(db => db.Execute("UPDATE track SET fileSize = ?, modifiedAt = ? WHERE id = ?", fileSize, modifiedAt, trackId));
+
+    /// <summary>
+    /// Records the new size and date of files after Groovelight rewrote their tags (one transaction for all of them), so
+    /// the scanner does not read them again.
+    /// </summary>
+    public void UpdateFileInfo(IReadOnlyDictionary<long, (long FileSize, DateTime ModifiedAt)> files)
+    {
+        if (files.Count == 0) return;
+        Write(db =>
+        {
+            foreach (var (trackId, info) in files)
+                db.Execute("UPDATE track SET fileSize = ?, modifiedAt = ? WHERE id = ?", info.FileSize, info.ModifiedAt, trackId);
+        });
+    }
 
     /// <summary>Stores lyrics fetched online (null records a miss) and the lookup time.</summary>
     public void SetFetchedLyrics(string? lyrics, long trackId, DateTime? at = null) =>

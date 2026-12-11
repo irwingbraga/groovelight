@@ -198,6 +198,9 @@ public sealed partial class AppModel : Support.Observable
     /// <summary>Artist selected on the Artists page (kept here so other pages can open an artist).</summary>
     private string? selectedArtist;
     public string? SelectedArtist { get => selectedArtist; set => Set(ref selectedArtist, value); }
+    /// <summary>Composer selected on the Composers page.</summary>
+    private string? selectedComposer;
+    public string? SelectedComposer { get => selectedComposer; set => Set(ref selectedComposer, value); }
     /// <summary>Genre selected on the Genres page.</summary>
     private string? selectedGenre;
     public string? SelectedGenre { get => selectedGenre; set => Set(ref selectedGenre, value); }
@@ -299,12 +302,12 @@ public sealed partial class AppModel : Support.Observable
     /// <summary>Rescans every library folder and returns when done (after an import).</summary>
     public Task RescanAndWaitAsync() => Sync.CheckEverythingAndWaitAsync();
 
-    private async Task OpenLibraryRootsAsync()
-    {
-        var roots = await Task.Run(() => Database.Read(db => db.Roots()));
     /// <summary>Rescans only these folders and returns when done (after an import, which knows where its songs went).</summary>
     public Task RescanAndWaitAsync(IEnumerable<string> folders) => Sync.CheckFoldersAndWaitAsync(folders);
 
+    private async Task OpenLibraryRootsAsync()
+    {
+        var roots = await Task.Run(() => Database.Read(db => db.Roots()));
         foreach (var root in roots)
         {
             // Restored from another computer, or the folder moved: Settings, Library offers to locate it.
@@ -484,6 +487,16 @@ public sealed partial class AppModel : Support.Observable
         else Selection = SidebarItem.Artists;
     }
 
+    /// <summary>Switches to the Composers page with <paramref name="name"/> selected.</summary>
+    public void ShowComposer(string name)
+    {
+        IsShowingNowPlaying = false;
+        SearchText = "";
+        SelectedComposer = name;
+        if (Selection.Kind == PageKind.Composers) ReplacePath([]);
+        else Selection = SidebarItem.Composers;
+    }
+
     /// <summary>Opens the page of a person from the credits, on top of the current page.</summary>
     public void ShowPerson(CreditPerson person) => Push(new Route.Person(person));
 
@@ -498,6 +511,13 @@ public sealed partial class AppModel : Support.Observable
 
     public void ShowAlbum(AlbumSummary album) => Push(new Route.Album(album));
 
+    /// <summary>After a fix saved in the background: reopens the album (maybe renamed) only if its page is still the one shown.</summary>
+    public async Task ReopenAlbumAsync(long trackId, IReadOnlySet<string> albumKeys)
+    {
+        if (Path.LastOrDefault() is not Route.Album shown || !albumKeys.Contains(shown.Summary.AlbumKey)) return;
+        await ShowAlbumContainingAsync(trackId);
+    }
+
     /// <summary>Reopens the album page of a track (after its album changed, the old page would be empty).</summary>
     public async Task ShowAlbumContainingAsync(long trackId)
     {
@@ -511,13 +531,6 @@ public sealed partial class AppModel : Support.Observable
     public async void GoToCurrentSong()
     {
         IsShowingNowPlaying = false;
-    /// <summary>After a fix saved in the background: reopens the album (maybe renamed) only if its page is still the one shown.</summary>
-    public async Task ReopenAlbumAsync(long trackId, IReadOnlySet<string> albumKeys)
-    {
-        if (Path.LastOrDefault() is not Route.Album shown || !albumKeys.Contains(shown.Summary.AlbumKey)) return;
-        await ShowAlbumContainingAsync(trackId);
-    }
-
         if (await CurrentTrackAsync() is not { } track) return;
         if (Selection.Kind is PageKind.Search or PageKind.Shelf) Selection = SidebarItem.Albums;
         ShowAlbum(track.AlbumKey);

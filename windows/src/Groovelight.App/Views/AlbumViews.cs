@@ -283,6 +283,10 @@ public sealed partial class AlbumPage : PageView
     private readonly Grid top = new() { ColumnSpacing = 28, RowSpacing = 20 };
     private List<Track> tracks = [];
     private AlbumInfo? info;
+    /// <summary>The composers a classical album is listed under (empty: it is under its artist).</summary>
+    private List<string> composers = [];
+    /// <summary>How the album was chosen to be listed (null: from its tags).</summary>
+    private ClassicalGrouping.Mode? grouping;
 
     public AlbumPage(AlbumSummary album)
     {
@@ -317,6 +321,11 @@ public sealed partial class AlbumPage : PageView
             info = value is { } row ? AlbumInfo.Decode(row.Data) : null;
             BuildHeader();
         });
+        Observations.Add(Model.Database, db => (db.ComposersOfAlbum(album.AlbumKey), db.AlbumGrouping(album.AlbumKey)), value =>
+        {
+            (composers, grouping) = value;
+            BuildHeader();
+        });
         Model.Metadata.PropertyChanged += OnMetadataChanged;
         _ = Model.Metadata.LoadAlbumInfoAsync(album.AlbumKey);
     }
@@ -343,8 +352,11 @@ public sealed partial class AlbumPage : PageView
     {
         header.Children.Clear();
         header.Children.Add(Ui.Text(album.Title, "PageTitleText").With(text => { text.TextWrapping = TextWrapping.Wrap; text.MaxLines = 2; }));
+        // Classical: the composers first (the album is listed under them), then who plays it.
+        if (composers.Count > 0) header.Children.Add(ComposerLinks());
+        var artistSize = composers.Count > 0 ? 16 : 22;
         header.Children.Add(Ui.Link(album.Artist, album.Artist == "Various Artists" ? null : () => Model.ShowArtist(album.Artist), "BrandText", $"Go to {album.Artist}")
-            .With(link => { if (link is HyperlinkButton button && button.Content is TextBlock text) text.FontSize = 22; else if (link is TextBlock plain) plain.FontSize = 22; }));
+            .With(link => { if (link is HyperlinkButton button && button.Content is TextBlock text) text.FontSize = artistSize; else if (link is TextBlock plain) plain.FontSize = artistSize; }));
         header.Children.Add(Ui.Text(Format.Joined(album.Genre, album.Year).ToUpperInvariant(), "CaptionText", 11, FontWeights.SemiBold));
         if (info?.About is { } about) header.Children.Add(new AboutExcerpt(about).Margin(0, 4, 0, 4));
         else if (IsLoadingInfo) header.Children.Add(LoadingNote("Looking up album info…"));
@@ -369,6 +381,37 @@ public sealed partial class AlbumPage : PageView
         yield return Menus.Item("Fix Metadata…", () => Model.Metadata.Review(tracks), Glyphs.Wand);
         yield return Menus.Item("Organize Files…", () => Model.Request(new DialogRequest.Organize(tracks)), Glyphs.Folder);
         yield return Menus.Item("Show in File Explorer", () => AppModel.ShowInExplorer(tracks.Take(1).ToList()), Glyphs.Folder);
+        yield return new MenuFlyoutSeparator();
+        yield return Menus.SubItem("List In", [GroupingChoice("Decided from Tags", null), GroupingChoice("Composers", ClassicalGrouping.Mode.Composer),
+                                               GroupingChoice("Artists", ClassicalGrouping.Mode.Artist)], Glyphs.Composer);
+    }
+
+    /// <summary>One "List In" choice: under the album's composers, its artist, or as its tags decide.</summary>
+    private RadioMenuFlyoutItem GroupingChoice(string text, ClassicalGrouping.Mode? mode)
+    {
+        var item = new RadioMenuFlyoutItem { Text = text, GroupName = "listIn", IsChecked = grouping == mode };
+        item.Click += (_, _) =>
+        {
+            grouping = mode;
+            var key = album.AlbumKey;
+            var database = Model.Database;
+            _ = Task.Run(() => database.SetAlbumGrouping(mode, key));
+        };
+        return item;
+    }
+
+    /// <summary>Composer names that open their page on Composers (up to four, then how many more).</summary>
+    private FrameworkElement ComposerLinks()
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var (name, index) in composers.Take(4).Select((name, index) => (name, index)))
+        {
+            if (index > 0) row.Children.Add(Ui.Text(", ", "BrandText", 22));
+            row.Children.Add(Ui.Link(name, () => Model.ShowComposer(name), "BrandText", $"Go to {name} in Composers")
+                .With(link => { if (link is HyperlinkButton { Content: TextBlock text }) text.FontSize = 22; }));
+        }
+        if (composers.Count > 4) row.Children.Add(Ui.Text($" and {composers.Count - 4} more", "SecondaryText", 22));
+        return row;
     }
 
     private void ShowCredits() =>
