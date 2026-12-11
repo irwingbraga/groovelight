@@ -268,6 +268,8 @@ jobs:
 
       - name: FFmpeg (LGPL, shared)
         run: ./scripts/get-ffmpeg.ps1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
 
       - name: Test
         run: dotnet test --project tests/Groovelight.Tests
