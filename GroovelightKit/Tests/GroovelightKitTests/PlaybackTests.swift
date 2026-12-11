@@ -129,6 +129,8 @@ struct PlaybackTests {
         let second = try #require(run.starts[1])
         let third = try #require(run.starts[2])
         #expect(abs((third - second) - 2) < 0.3, "the songs follow each other gaplessly (\(third - second) s apart)")
+        // The queue ended: nothing is kept in memory.
+        #expect(ReadAhead.shared.data(for: items[2].url) == nil)
         #expect(player.lastError == nil)
     }
 

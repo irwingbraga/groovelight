@@ -700,6 +700,7 @@ public final class PlaybackController {
             // Sleep timer: the next song is ready, but playback stops here.
             stopsAfterCurrentItem = false
             queue.advanceAfterEnd()
+            ReadAhead.shared.keep([])
             state = .stopped
             currentTime = 0
             duration = queue.current?.duration ?? 0
@@ -711,6 +712,7 @@ public final class PlaybackController {
         if queue.advanceAfterEnd() != nil {
             startCurrent()
         } else {
+            ReadAhead.shared.keep([])
             state = .stopped
             currentTime = 0
             ticker?.cancel()
