@@ -173,7 +173,7 @@ public class BackupTests
             database.SetAlbumInfo("{}"u8.ToArray(), albumKey);
 
             var preferences = PropertyList.Write(new Dictionary<string, object?> { ["eq.enabled"] = true });
-            manifest = LibraryBackup.Write(database, artworkDirectory, preferences, "1.0", backup);
+            manifest = LibraryBackup.Write(database, artworkDirectory, preferences, "1.0", backup, token: cancel);
         }
         Assert.Equal((files.Count, 1, 1, 1), (manifest.TrackCount, manifest.PlaylistCount, manifest.LovedCount, manifest.PlayCount));
         var read = LibraryBackup.ReadManifest(backup);

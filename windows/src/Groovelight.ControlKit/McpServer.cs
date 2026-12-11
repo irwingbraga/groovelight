@@ -181,6 +181,9 @@ public sealed class McpServer(string version, Func<ControlRequest, Action<Contro
                 case "now_playing": return Snapshot(new NowPlayingRequest(), progress);
                 case "todays_picks": return Snapshot(new TodayRequest(), progress);
                 case "listening_stats": return Snapshot(new ListeningStatsRequest(Text(arguments["range"]) ?? "month"), progress);
+                case "backup_status": return Snapshot(new BackupStatusRequest(), progress);
+                case "back_up_now":
+                    return ToolResult(execute(new BackUpRequest(new BackupOptions { DataOnly = Bool(arguments["data_only"]) ?? false }), progress));
                 default: return ToolError($"Unknown tool: {name}");
             }
         }
@@ -291,6 +294,8 @@ public sealed class McpServer(string version, Func<ControlRequest, Action<Contro
         The user also uses Groovelight directly, so the song playing, playlists and the library change outside this conversation. A result shows the state when the tool ran (its as_of time). Before answering about what is playing, playlists or what is in the library, call the tool again rather than relying on an earlier result.
 
         todays_picks gives Song, Album and Artist of the Day (as the app's Home shows them, the same all day) with their song ids for play; listening_stats summarizes what the user listened to (time, plays, top songs, albums, artists, genres) over a week, a month, a year or all time.
+
+        backup_status tells where automatic backups go (a NAS folder, another disk), when the last and next ones are, and what the last music backup copied; back_up_now starts one.
         """;
 
     public static JsonArray Tools() => (JsonNode.Parse(ToolsJson) as JsonArray)!;
@@ -403,7 +408,16 @@ public sealed class McpServer(string version, Func<ControlRequest, Action<Contro
            "description": "What the user listened to over a range: listening time, plays, songs, songs new to them, their streak of days, top songs, albums and artists, genres, decades, plays by hour and weekday, and where (this computer, phones, Last.fm).",
            "inputSchema": {"type": "object", "properties": {
              "range": {"type": "string", "enum": ["week", "month", "year", "all"], "description": "The last 7 days, 30 days, 12 months, or all time (default month)."}}},
-           "annotations": {"readOnlyHint": true}}
+           "annotations": {"readOnlyHint": true}},
+          {"name": "backup_status", "title": "Backup status",
+           "description": "Automatic backups: the folder they go to (a NAS share or another disk) and whether it is reachable, the last and next backup, the last error, and the music mirror's last run (files copied, moved, set aside, folders skipped).",
+           "inputSchema": {"type": "object", "properties": {}},
+           "annotations": {"readOnlyHint": true}},
+          {"name": "back_up_now", "title": "Back up now",
+           "description": "Backs up the library data now, then copies new and changed music to the backup folder when the music backup is on. Files are never deleted from the backup: ones gone from the library are set aside.",
+           "inputSchema": {"type": "object", "properties": {
+             "data_only": {"type": "boolean", "description": "Only the library data, not the music (default false)."}}},
+           "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true}}
         ]
         """;
 }

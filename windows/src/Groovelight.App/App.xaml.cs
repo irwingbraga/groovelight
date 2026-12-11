@@ -29,9 +29,16 @@ public partial class App : Application
             _ = new AppModel(DebugOptions.DataDirectory);
             Features.Register();
             window = new MainWindow();
+            var arguments = Environment.GetCommandLineArgs().Skip(1).ToList();
+            // Opened by the scheduled task for a backup: hidden, and quits when done unless the user comes.
+            if (arguments.Contains(Model.BackupTask.Argument))
+            {
+                AppModel.Current.Backup.LaunchedForBackup = true;
+                _ = AppModel.Current.Backup.ScheduledRunAsync();
+                return;
+            }
             window.Activate();
             DebugOptions.Apply(window);
-            var arguments = Environment.GetCommandLineArgs().Skip(1).ToList();
             if (!arguments.Any(argument => argument.StartsWith("--debug", StringComparison.Ordinal))) window.HandleArguments(arguments);
             if (DebugSnapshot.RequestedPath() is { } path) _ = DebugSnapshot.CaptureAsync(window, path, TimeSpan.FromSeconds(DebugOptions.SnapshotDelay));
         }

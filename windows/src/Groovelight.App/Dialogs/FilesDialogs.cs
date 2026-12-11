@@ -371,31 +371,5 @@ public static class FilesSettings
             new SettingsCard("Organize Library Files", null, Ui.Row(8, Ui.Button("Organize Library Files…", () => model.Request(new DialogRequest.Organize(null))), undo), Glyphs.Folder).Margin(0, 12, 0, 0));
     }
 
-    private static FrameworkElement Backup(SettingsPage page)
-    {
-        var model = AppModel.Current;
-        var backup = model.Backup;
-        var preferences = model.Preferences;
-        var buttons = Ui.Row(8, Ui.Button("Back Up…", backup.ChooseAndBackUp), Ui.Button("Restore…", backup.ChooseAndRestore));
-        buttons.IsHitTestVisible = !backup.IsWorking;
-        if (backup.IsWorking) buttons.Children.Insert(0, new ProgressRing { IsActive = true, Width = 16, Height = 16 });
-        var automatic = preferences.Bool(BackupManager.AutomaticKey, true);
-        var keep = new NumberBox { Minimum = 1, Maximum = 30, Value = preferences.Integer(BackupManager.KeepKey, 5), SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline, Width = 130 };
-        keep.ValueChanged += (_, args) => { if (!double.IsNaN(args.NewValue)) preferences.Set(BackupManager.KeepKey, (long)args.NewValue); };
-        var chosen = preferences.String(BackupManager.FolderKey);
-        var folderNote = string.IsNullOrEmpty(chosen) ? "Inside Groovelight's data (choose another disk or OneDrive to survive losing this computer)" : backup.AutomaticFolder;
-        var adjustable = Ui.Column(4,
-            new SettingsCard("Every", null, SettingsPage.Choice(["Day", "Week"], preferences.String(BackupManager.FrequencyKey) == "daily" ? 0 : 1,
-                index => preferences.Set(BackupManager.FrequencyKey, index == 0 ? "daily" : "weekly"))),
-            new SettingsCard("Keep the last backups", null, keep),
-            new SettingsCard("Folder", folderNote, Ui.Button("Choose…", async () => { backup.ChooseAutomaticFolder(); await Task.Delay(500); page.Refresh(); })));
-        adjustable.Opacity = automatic ? 1 : 0.5;
-        adjustable.IsHitTestVisible = automatic;
-        return Ui.Column(4,
-            new SettingsCard("Library Backup", backup.LastBackup is { } last ? $"Last backup {Format.DateTime(last)}" : "Never backed up", buttons, ""),
-            SettingsPage.Footer("Playlists and their covers, smart playlist rules, play counts, ratings, loved songs, metadata fixes, lyrics, artwork, credits, album and artist info, equalizer presets and settings. Your music files are not included. Backups are folders in the Mac's format: either computer restores them."),
-            SettingsPage.Header("Automatic Backups"),
-            new SettingsCard("Back up automatically", null, SettingsPage.Toggle(automatic, on => { preferences.Set(BackupManager.AutomaticKey, on); page.Refresh(); })),
-            adjustable);
-    }
+    private static FrameworkElement Backup(SettingsPage page) => BackupSettings.Build(page);
 }

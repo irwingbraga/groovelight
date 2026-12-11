@@ -52,6 +52,8 @@ public static class ControlPipe
 [JsonDerivedType(typeof(ArtworkRequest), "artwork")]
 [JsonDerivedType(typeof(TodayRequest), "today")]
 [JsonDerivedType(typeof(ListeningStatsRequest), "listeningStats")]
+[JsonDerivedType(typeof(BackupStatusRequest), "backupStatus")]
+[JsonDerivedType(typeof(BackUpRequest), "backUp")]
 [JsonDerivedType(typeof(PollRequest), "poll")]
 [JsonDerivedType(typeof(CancelRequest), "cancel")]
 public abstract record ControlRequest;
@@ -80,9 +82,21 @@ public sealed record ArtworkRequest(long SongId) : ControlRequest;
 public sealed record TodayRequest : ControlRequest;
 /// <summary>Home's dashboard for a range ("week", "month", "year" or "all").</summary>
 public sealed record ListeningStatsRequest(string Range) : ControlRequest;
+/// <summary>Automatic backups: where they go, the last and next one, the music backup's last run.</summary>
+public sealed record BackupStatusRequest : ControlRequest;
+/// <summary>A backup now (the data, then the music when its backup is on), as a job.</summary>
+public sealed record BackUpRequest(BackupOptions Options) : ControlRequest;
 /// <summary>What a job did since the last poll, and its result when it is done.</summary>
 public sealed record PollRequest(string Job) : ControlRequest;
 public sealed record CancelRequest(string Job) : ControlRequest;
+
+public sealed record BackupOptions
+{
+    /// <summary>Only when one is due (the scheduled task's request); otherwise now.</summary>
+    public bool OnlyIfDue { get; init; }
+    /// <summary>The data backup only, without the music.</summary>
+    public bool DataOnly { get; init; }
+}
 
 public sealed record ImportOptions
 {

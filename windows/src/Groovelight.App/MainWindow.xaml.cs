@@ -77,16 +77,104 @@ public sealed partial class MainWindow : Window
         Model.DialogRequested += request => _ = ShowDialogAsync(request);
         Model.SearchFocusRequested += () => search.Focus(FocusState.Keyboard);
         Root.ActualThemeChanged += (_, _) => UpdateTheme();
+        AppWindow.Closing += OnClosing;
         Closed += (_, _) =>
         {
             taskbar?.Dispose();
             Model.Shutdown();
         };
-        Activated += (_, _) => taskbar ??= new TaskbarIntegration(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        Activated += (_, args) =>
+        {
+            taskbar ??= new TaskbarIntegration(WinRT.Interop.WindowNative.GetWindowHandle(this));
+            if (args.WindowActivationState != WindowActivationState.Deactivated) WasShown = true;
+        };
         Program.Relaunched += HandleArguments;
         ShowPage();
         UpdateSidePane();
         UpdateTheme();
+    }
+
+    /// <summary>Whether the window was ever on screen (a launch for a scheduled backup keeps it hidden, and quits after it).</summary>
+    public bool WasShown { get; private set; }
+
+    /// <summary>Closing while metadata fixes are being saved asks first: quit when done, after the song being written, or not.</summary>
+    private bool closeWhenDone;
+
+    private async void OnClosing(Microsoft.UI.Windowing.AppWindow sender, Microsoft.UI.Windowing.AppWindowClosingEventArgs args)
+    {
+        if (Model.Backup.IsWorking && !closeWhenDone)
+        {
+            args.Cancel = true;
+            await AskToQuitDuringBackupAsync();
+            return;
+        }
+        var metadata = Model.Metadata;
+        if (!metadata.IsApplying || closeWhenDone) return;
+        args.Cancel = true;
+        var detail = metadata.CurrentApply is { } progress
+            ? $"{(progress.WritesFiles ? "Writing tags into" : "Saving")} {progress.Done:N0} of {progress.Total:N0} songs"
+              + (metadata.QueuedApplies > 0 ? $", with {metadata.QueuedApplies} more fixes waiting. " : ". ")
+            : "";
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot,
+            Title = "Groovelight is still saving metadata fixes.",
+            Content = detail + "Stopping after the song being written leaves the others as they were (a song is never left half written).",
+            PrimaryButtonText = "Quit When Done",
+            SecondaryButtonText = "Stop After This Song",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        var choice = await ContentDialogs.ShowAsync(dialog);
+        if (choice == ContentDialogResult.None) return;
+        if (choice == ContentDialogResult.Secondary) metadata.StopAfterCurrentSong();
+        closeWhenDone = true;
+        if (!metadata.IsApplying) { Close(); return; }
+        metadata.AppliesFinished += () => DispatcherQueue.TryEnqueue(Close);
+    }
+
+    /// <summary>
+    /// Closing while a backup, restore or copy runs: quit once it is done, quit now (a backup goes on next time from where it
+    /// can), or keep Groovelight open.
+    /// </summary>
+    private async Task AskToQuitDuringBackupAsync()
+    {
+        var backup = Model.Backup;
+        var detail = backup.DataProgress is { Total: > 0 } progress ? $"Copying the data, {progress.Done:N0} of {progress.Total:N0} files. "
+            : backup.MirrorActivity is { } activity ? $"{activity}. " : "";
+        detail += backup.Work switch
+        {
+            "backing up" => "If you quit now, the backup stops and does not count: the next one runs again, and the music goes on from where it stopped.",
+            "restoring the library" => "Quitting now could leave the library half restored.",
+            _ => "If you quit now, the files not copied yet stay on the NAS only.",
+        };
+        if (!WasShown)
+        {
+            // Hidden for a scheduled backup: nobody to ask.
+            closeWhenDone = true;
+            backup.WorkFinished += () => DispatcherQueue.TryEnqueue(Close);
+            return;
+        }
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot,
+            Title = $"Groovelight is still {backup.Work}.",
+            Content = detail,
+            PrimaryButtonText = "Quit When Done",
+            SecondaryButtonText = "Quit Now",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        var choice = await ContentDialogs.ShowAsync(dialog);
+        if (choice == ContentDialogResult.None) return;
+        closeWhenDone = true;
+        if (choice == ContentDialogResult.Secondary || !backup.IsWorking)
+        {
+            backup.StopMirror();
+            Close();
+            return;
+        }
+        backup.WorkFinished += () => DispatcherQueue.TryEnqueue(Close);
     }
 
     private void Build()
@@ -224,6 +312,7 @@ public sealed partial class MainWindow : Window
         PageKind.Home => new HomePage(),
         PageKind.RecentlyAdded => new AlbumsPage(recentlyAdded: true),
         PageKind.Artists => new ArtistsPage(),
+        PageKind.Composers => new ArtistsPage(ArtistKind.Composers),
         PageKind.Songs => new SongsPage(),
         PageKind.Genres => new GenresPage(),
         PageKind.Shelf => PageFactories.Shelf?.Invoke() ?? new AlbumsPage(recentlyAdded: false),
@@ -312,7 +401,6 @@ public sealed partial class MainWindow : Window
             Child = badge, Padding = new Thickness(16, 10, 16, 10), CornerRadius = new CornerRadius(20),
             Background = Ui.Brush("AcrylicInAppFillColorDefaultBrush"), BorderBrush = Ui.Brush("CardStrokeColorDefaultBrush"), BorderThickness = new Thickness(1),
             Shadow = new ThemeShadow(), Translation = new System.Numerics.Vector3(0, 0, 16),
-        PageKind.Composers => new ArtistsPage(ArtistKind.Composers),
         });
     }
 
@@ -472,6 +560,12 @@ public sealed partial class MainWindow : Window
     /// <summary>Arguments of a launch: <c>--command</c> from the jump list, or files opened with the app.</summary>
     public void HandleArguments(IReadOnlyList<string> arguments)
     {
+        // The scheduled backup's request while Groovelight is open: a backup if one is due, nothing on screen.
+        if (arguments.Contains(BackupTask.Argument))
+        {
+            _ = Model.Backup.ScheduledRunAsync();
+            return;
+        }
         var index = arguments.ToList().IndexOf("--command");
         if (index >= 0 && index + 1 < arguments.Count)
         {
@@ -503,17 +597,46 @@ public static class PageFactories
 /// <summary>The navigation pane's footer: metadata fixes being saved, the background metadata job and New Playlist.</summary>
 public sealed partial class StackPane : StackPanel
 {
+    private readonly StackPanel applying = new() { Spacing = 5, Padding = new Thickness(12, 8, 12, 0) };
     private readonly StackPanel job = new() { Spacing = 5, Padding = new Thickness(12, 8, 12, 0) };
 
     public StackPane()
     {
         var model = AppModel.Current;
+        Children.Add(applying);
         Children.Add(job);
+        model.Metadata.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName is nameof(MetadataStore.CurrentApply) or nameof(MetadataStore.IsApplying)) UpdateApplying();
+        };
+        UpdateApplying();
         var newPlaylist = AllPlaylistsPage.NewPlaylistButton();
         if (newPlaylist is FrameworkElement element) element.Margin = new Thickness(12);
         Children.Add(newPlaylist);
         model.Metadata.PropertyChanged += (_, args) => { if (args.PropertyName == nameof(MetadataStore.LibraryJob)) Update(); };
         Update();
+    }
+
+    /// <summary>Metadata fixes being saved in the background (the dialogs close at once).</summary>
+    private void UpdateApplying()
+    {
+        var metadata = AppModel.Current.Metadata;
+        applying.Children.Clear();
+        if (metadata.CurrentApply is not { } progress)
+        {
+            applying.Visibility = Visibility.Collapsed;
+            return;
+        }
+        applying.Visibility = Visibility.Visible;
+        var head = Ui.Grid("*,auto");
+        head.ColumnSpacing = 6;
+        head.Children.Add(Ui.Text(progress.WritesFiles ? "Writing tags" : "Saving fixes", "StrongText", 11));
+        head.Children.Add(Ui.Text($"{progress.Done} of {progress.Total}", "CaptionText", 11).At(1));
+        applying.Children.Add(head);
+        applying.Children.Add(new ProgressBar { Maximum = Math.Max(progress.Total, 1), Value = progress.Done });
+        var queued = metadata.QueuedApplies;
+        if (queued > 0) applying.Children.Add(Ui.Text(queued == 1 ? "Then 1 more fix" : $"Then {queued} more fixes", "SmallText", 10));
+        ToolTipService.SetToolTip(applying, "Saving metadata fixes in the background");
     }
 
     /// <summary>Progress of the background "Fetch Missing Info" job.</summary>
@@ -539,32 +662,3 @@ public sealed partial class StackPane : StackPanel
         ToolTipService.SetToolTip(job, "Fetching missing library info in the background, one request at a time");
     }
 }
-    private readonly StackPanel applying = new() { Spacing = 5, Padding = new Thickness(12, 8, 12, 0) };
-        Children.Add(applying);
-        model.Metadata.PropertyChanged += (_, args) =>
-        {
-            if (args.PropertyName is nameof(MetadataStore.CurrentApply) or nameof(MetadataStore.IsApplying)) UpdateApplying();
-        };
-        UpdateApplying();
-    /// <summary>Metadata fixes being saved in the background (the dialogs close at once).</summary>
-    private void UpdateApplying()
-    {
-        var metadata = AppModel.Current.Metadata;
-        applying.Children.Clear();
-        if (metadata.CurrentApply is not { } progress)
-        {
-            applying.Visibility = Visibility.Collapsed;
-            return;
-        }
-        applying.Visibility = Visibility.Visible;
-        var head = Ui.Grid("*,auto");
-        head.ColumnSpacing = 6;
-        head.Children.Add(Ui.Text(progress.WritesFiles ? "Writing tags" : "Saving fixes", "StrongText", 11));
-        head.Children.Add(Ui.Text($"{progress.Done} of {progress.Total}", "CaptionText", 11).At(1));
-        applying.Children.Add(head);
-        applying.Children.Add(new ProgressBar { Maximum = Math.Max(progress.Total, 1), Value = progress.Done });
-        var queued = metadata.QueuedApplies;
-        if (queued > 0) applying.Children.Add(Ui.Text(queued == 1 ? "Then 1 more fix" : $"Then {queued} more fixes", "SmallText", 10));
-        ToolTipService.SetToolTip(applying, "Saving metadata fixes in the background");
-    }
-

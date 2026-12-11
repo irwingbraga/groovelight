@@ -16,6 +16,23 @@ public sealed class ArtworkCache
         System.IO.Directory.CreateDirectory(directory);
     }
 
+    /// <summary>The original image's file name ends with it (<c>&lt;hash&gt;.img</c>).</summary>
+    public const string OriginalSuffix = ".img";
+
+    /// <summary>Makes the thumbnails missing for an original already stored (restored from a backup that keeps only originals).</summary>
+    public void MakeThumbnails(string hash)
+    {
+        var missing = Enum.GetValues<Size>().Where(size => !File.Exists(PathFor(hash, size))).ToList();
+        if (missing.Count == 0 || !File.Exists(PathFor(hash, null))) return;
+        try
+        {
+            using var image = Decode(File.ReadAllBytes(PathFor(hash, null)));
+            if (image is null) return;
+            foreach (var size in missing) WriteThumbnail(image, (int)size, PathFor(hash, size));
+        }
+        catch (IOException) { }
+    }
+
     public string PathFor(string hash, Size? size) =>
         System.IO.Path.Combine(Directory, size is { } value ? $"{hash}_{(int)value}.jpg" : $"{hash}.img");
 
@@ -144,23 +161,6 @@ public sealed class ArtworkCache
         File.Move(temporary, path, overwrite: true);
     }
 
-    /// <summary>Looks for a cover image next to the audio files (cover.jpg, folder.png, front.jpeg...).</summary>
-    public static string? FolderImage(string directory)
-    {
-        string[] names = ["cover", "folder", "front", "albumart", "album", "artwork"];
-        string[] extensions = [".jpg", ".jpeg", ".png", ".webp", ".heic"];
-        string[] candidates;
-        try
-        {
-            candidates = System.IO.Directory.EnumerateFiles(directory)
-                .Where(file => extensions.Contains(System.IO.Path.GetExtension(file).ToLowerInvariant())).ToArray();
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return null;
-        }
-        foreach (var name in names)
-        {
     /// <summary>
     /// Saves an album's cover beside its songs as cover.jpg (or .png, .webp, after the image's format), the name
     /// <see cref="FolderImage"/> looks for first. An earlier cover.* image there goes to the Recycle Bin, so only the new one remains.
@@ -192,6 +192,23 @@ public sealed class ArtworkCache
         try { File.Delete(path); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 
+    /// <summary>Looks for a cover image next to the audio files (cover.jpg, folder.png, front.jpeg...).</summary>
+    public static string? FolderImage(string directory)
+    {
+        string[] names = ["cover", "folder", "front", "albumart", "album", "artwork"];
+        string[] extensions = [".jpg", ".jpeg", ".png", ".webp", ".heic"];
+        string[] candidates;
+        try
+        {
+            candidates = System.IO.Directory.EnumerateFiles(directory)
+                .Where(file => extensions.Contains(System.IO.Path.GetExtension(file).ToLowerInvariant())).ToArray();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+        foreach (var name in names)
+        {
             var match = candidates.FirstOrDefault(file => System.IO.Path.GetFileNameWithoutExtension(file).Equals(name, StringComparison.OrdinalIgnoreCase));
             if (match is not null) return match;
         }

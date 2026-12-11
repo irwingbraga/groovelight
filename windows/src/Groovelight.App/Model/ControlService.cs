@@ -84,6 +84,8 @@ public sealed class ControlService
                 ArtworkRequest artwork => Artwork(artwork.SongId),
                 TodayRequest => Today(),
                 ListeningStatsRequest stats => Stats(stats.Range),
+                BackupStatusRequest => BackupStatus(),
+                BackUpRequest backUp => StartJob(job => BackUpAsync(backUp.Options, job)),
                 PollRequest poll => Poll(poll.Job),
                 CancelRequest cancel => Cancel(cancel.Job),
                 _ => ControlReply.Failure("Groovelight does not know this request. Update the app and the tool together."),
@@ -560,6 +562,116 @@ public sealed class ControlService
     }
 
     // MARK: Playlists
+
+    // MARK: Backups
+
+    private ControlReply BackupStatus()
+    {
+        var backup = model.Backup;
+        var data = BackupStatusData(backup);
+        var music = data["music"]!.AsObject();
+        var lines = new List<string>
+        {
+            data["automatic"]!.GetValue<bool>()
+                ? $"Automatic backups: on, {data["frequency"]}, {(data["window"]!.GetValue<string>() == "night" ? "at night" : "any time")}"
+                : "Automatic backups: off",
+            $"Folder: {data["destination"]}{(data["reachable"]?.GetValue<bool>() == false ? " (not reachable now)" : "")}",
+            $"Last backup: {(backup.LastBackup is { } last ? last.ToLocalTime().ToString("g", CultureInfo.CurrentCulture) : "never")}",
+        };
+        if (backup.NextBackup is { } next) lines.Add($"Next backup: {(next > DateTime.Now ? next.ToString("g", CultureInfo.CurrentCulture) : "soon")}");
+        if (backup.LastError is { } error) lines.Add($"Last try failed: {error}");
+        if (music["enabled"]!.GetValue<bool>())
+        {
+            if (backup.MirrorReport is { } report)
+            {
+                lines.Add($"Music: {report.TotalFiles:N0} files ({LibraryMirror.Bytes(report.TotalBytes)}), last run {report.Date.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)}: {report.Copied} copied, {report.Moved} moved, {report.Removed} set aside");
+                foreach (var (folder, why) in report.Skipped.OrderBy(pair => pair.Key, StringComparer.Ordinal)) lines.Add($"  Skipped {folder}: {why}");
+            }
+            else
+            {
+                lines.Add("Music: not backed up yet");
+            }
+        }
+        else
+        {
+            lines.Add("Music: not backed up (Settings, Backup)");
+        }
+        if (backup.RunsWhenClosed) lines.Add("Also runs while Groovelight is closed");
+        return new ControlReply { Summary = string.Join("\n", lines), Data = data };
+    }
+
+    /// <summary>The Mac's BackupStatusResult.</summary>
+    private JsonObject BackupStatusData(BackupManager backup)
+    {
+        static string? Iso(DateTime? date) => date?.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+        var preferences = model.Preferences;
+        var data = new JsonObject
+        {
+            ["automatic"] = preferences.Bool(BackupManager.AutomaticKey),
+            ["frequency"] = preferences.String(BackupManager.FrequencyKey) ?? "weekly",
+            ["window"] = preferences.String(BackupManager.WindowKey) ?? "night",
+        };
+        switch (backup.Status)
+        {
+            case BackupManager.DestinationStatus.NotChosen: data["destination"] = "inside Groovelight's data"; break;
+            case BackupManager.DestinationStatus.Ready ready: data["destination"] = ready.Path; data["reachable"] = true; break;
+            case BackupManager.DestinationStatus.Unavailable unavailable: data["destination"] = $"the chosen folder ({unavailable.Reason})"; data["reachable"] = false; break;
+            default: data["destination"] = "the chosen folder"; break;
+        }
+        if (Iso(backup.LastBackup) is { } last) data["last_backup"] = last;
+        if (Iso(backup.NextBackup) is { } next) data["next_backup"] = next;
+        if (backup.LastError is { } error) data["last_error"] = error;
+        data["runs_when_closed"] = backup.RunsWhenClosed;
+        var music = new JsonObject { ["enabled"] = backup.MirrorsMusic };
+        if (backup.MirrorReport is { } report)
+        {
+            music["last_run"] = Iso(report.Date);
+            music["files"] = report.TotalFiles;
+            music["bytes"] = report.TotalBytes;
+            music["copied"] = report.Copied;
+            music["moved"] = report.Moved;
+            music["set_aside"] = report.Removed;
+            music["skipped"] = new JsonObject(report.Skipped.Select(pair => KeyValuePair.Create(pair.Key, (JsonNode?)pair.Value)));
+            music["waiting_for_confirmation"] = new JsonArray([.. report.NeedsConfirmation.Select(drop => (JsonNode)drop.Folder)]);
+            music["errors"] = new JsonArray([.. report.Errors.Select(item => (JsonNode)item)]);
+        }
+        data["music"] = music;
+        return data;
+    }
+
+    private async Task<ControlReply> BackUpAsync(BackupOptions options, Job job)
+    {
+        var backup = model.Backup;
+        if (options.OnlyIfDue && !backup.IsDue) return new ControlReply { Summary = "No backup due.", Data = BackupStatusData(backup) };
+        // Reports the backup's progress while it runs.
+        using var watching = new CancellationTokenSource();
+        _ = Task.Run(async () =>
+        {
+            while (!watching.IsCancellationRequested)
+            {
+                model.Queue.TryEnqueue(() =>
+                {
+                    var fraction = backup.MirrorFraction;
+                    job.Report(backup.MirrorActivity ?? "Backing up the library data", (int)((fraction ?? 0) * 100), fraction is null ? 0 : 100);
+                });
+                try { await Task.Delay(500, watching.Token); } catch (OperationCanceledException) { }
+            }
+        });
+        var started = DateTime.UtcNow;
+        var made = await backup.BackUpAutomaticallyAsync(includeMusic: !options.DataOnly);
+        watching.Cancel();
+        var data = BackupStatusData(backup);
+        if (!made) throw new ControlException(backup.LastError ?? "The backup failed.");
+        var summary = $"Backed up the library data to {data["destination"]}.";
+        if (!options.DataOnly && backup.MirrorReport is { } report && report.Date >= started.AddSeconds(-1))
+        {
+            summary += $" Music: {report.Copied} copied, {report.Moved} moved, {report.Removed} set aside, {report.TotalFiles:N0} files in the backup.";
+            if (report.NeedsConfirmation.Count > 0)
+                summary += $" Waiting for you in Settings, Backup: {string.Join(", ", report.NeedsConfirmation.Select(drop => drop.Folder))} lost many files.";
+        }
+        if (backup.LastError is { } error) summary += $" {error}";
+        return new ControlReply { Summary = summary, Data = data };
+    }
 
     // MARK: Home
 

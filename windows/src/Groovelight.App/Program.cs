@@ -28,12 +28,19 @@ public static class Program
             {
                 Support.FileTypes.Unregister();
                 Support.CommandLineTool.RemoveFromPath();
+                Model.BackupTask.Remove();
             })
             .Run();
         WinRT.ComWrappersSupport.InitializeComWrappers();
         var data = Support.DebugOptions.DataDirectory ?? Environment.GetEnvironmentVariable("GROOVELIGHT_DATA") ?? "";
         var key = "Groovelight-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(data.ToLowerInvariant())))[..16];
         var instance = AppInstance.FindOrRegisterForKey(key);
+        // The nightly scheduled task, with Groovelight closed and no backup due yet (as it last said): nothing to open.
+        if (instance.IsCurrent && args.Contains(Model.BackupTask.Argument) && Model.BackupTask.IsNotDueYet(Core.AppInfo.DataDirectory(data.Length > 0 ? data : null)))
+        {
+            instance.UnregisterKey();
+            return 0;
+        }
         if (!instance.IsCurrent)
         {
             var activation = AppInstance.GetCurrent().GetActivatedEventArgs();

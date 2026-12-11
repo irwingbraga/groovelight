@@ -1,6 +1,6 @@
 # Backing up to a NAS
 
-Groovelight for Mac can back up its data and your music library to a NAS (or any other disk) on its own, at night by default, so the NAS's drives wake once a night and sleep the rest of the day. Your library stays where it is (an internal or external drive); the NAS keeps the copy.
+Groovelight for Mac and Windows can back up its data and your music library to a NAS (or any other disk) on its own, at night by default, so the NAS's drives wake once a night and sleep the rest of the day. Your library stays where it is (an internal or external drive); the NAS keeps the copy.
 
 The example here is a **UGREEN DXP2800** on UGOS Pro. Any NAS that shares folders over SMB (Synology, QNAP, TrueNAS, a Windows or Mac share) works the same way.
 
@@ -8,6 +8,7 @@ The example here is a **UGREEN DXP2800** on UGOS Pro. Any NAS that shares folder
 - [Set up the NAS](#set-up-the-nas)
 - [Set up Groovelight](#set-up-groovelight)
 - [How the music backup works](#how-the-music-backup-works)
+- [On Windows](#on-windows)
 - [Getting music back](#getting-music-back)
 - [Command line and Claude](#command-line-and-claude)
 - [Troubleshooting](#troubleshooting)
@@ -65,6 +66,16 @@ In Groovelight, Settings, Backups:
 - **Checked:** each new copy is read back and compared with the original, and every month a sample (1%) of the copies is read again. A damaged or missing copy is copied again.
 - **Not copied onto itself:** a library folder that is on the NAS already (music played from the NAS) is left out.
 
+## On Windows
+
+Groovelight for Windows backs up the same way, to the same folders and in the same formats, so either computer can restore what the other backed up. The differences:
+
+- **Folder:** Settings, Backup, Folder, Choose…: a folder on the share, as `\\dxp2800.local\Backups\Groovelight` (type it in the folder picker's address bar) or on a mapped drive.
+- **Connect to the NAS as:** `\\dxp2800.local\Backups`, the user and its password, then Save. The password goes in Windows Credential Manager ("Groovelight NAS: groovelight@dxp2800.local"). Groovelight connects with it when the share is not connected, for the session only (no drive letter is mapped). Windows allows one user per NAS at a time: when you are connected already in File Explorer as another user, that connection is used as it is.
+- **Also when Groovelight is closed:** a task in Task Scheduler ("Groovelight Backup") opens Groovelight hidden each hour of the night window, and it quits when the backup is done. The PC has to be on and you signed in (locked is fine); a night it was off or asleep runs as soon as it is on again. Uninstalling Groovelight removes the task.
+- **Quitting during a backup:** closing the window asks Quit When Done, Quit Now or Cancel, as on the Mac.
+- There are no notifications yet: a backup that fails or waits for you says so in Settings, Backup.
+
 ## Getting music back
 
 In Settings, Backups, Music, **Restore…**:
@@ -91,4 +102,4 @@ Claude can do the same with the `backup_status` and `back_up_now` tools: see [CL
 - **"Groovelight cannot write to this folder":** the user has read access only. Give it read and write access to the shared folder.
 - **"Not enough space":** the NAS has less free space than the files to copy. Nothing is copied until there is room.
 - **The drives wake during the day:** check that UGOS's indexing leaves `Backups` alone, and that no other app on the Mac browses the share.
-- **Windows:** backups to a NAS are not in Groovelight for Windows yet.
+- **Windows, "The NAS refused the user":** also shown when File Explorer is connected to the NAS as another user with no access to the shared folder. Disconnect that drive or session (`net use`), then Try Again.

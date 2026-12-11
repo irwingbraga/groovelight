@@ -42,6 +42,8 @@ public static class Program
         new("playlists", "playlists [--json]", "List the playlists.", args => Simple(args, new ListPlaylistsRequest())),
         new("today", "today [--json]", "Show Song, Album and Artist of the Day, and why each was picked.", args => Simple(args, new TodayRequest())),
         new("stats", "stats [--range week|month|year|all] [--json]", "Show what you listened to: time, plays, top songs, albums, artists and genres.", Stats),
+        new("backup", "backup [status | now [--data-only]] [--json]", "Show automatic backups' status, or back up now.", Backup,
+            "Backups go to the folder set in Settings, Backup (a NAS share, another disk), the music too when its backup is on. `backup now --data-only` backs up the library data alone."),
         new("create-playlist", "create-playlist <name> --songs IDS... [--json]", "Create a playlist of songs, in order.", CreatePlaylist,
             "Song ids come from `groovelight search`: create-playlist \"Gino's Best\" --songs 2798 2765 2801"),
         new("add-to-playlist", "add-to-playlist <playlist> --songs IDS... [--json]", "Add songs at the end of a playlist.", AddToPlaylist),
@@ -125,6 +127,19 @@ public static class Program
         var parsed = new Arguments(args, ["json"], []);
         if (parsed.Positional.Count > 0) throw new UsageException($"Unexpected argument: {parsed.Positional[0]}");
         return Execute(request, parsed.Flag("json"));
+    }
+
+    private static int Backup(string[] args)
+    {
+        var parsed = new Arguments(args, ["json", "data-only"], []);
+        var action = parsed.Positional.FirstOrDefault() ?? "status";
+        if (parsed.Positional.Count > 1) throw new UsageException($"Unexpected argument: {parsed.Positional[1]}");
+        return action switch
+        {
+            "status" => Execute(new BackupStatusRequest(), parsed.Flag("json")),
+            "now" => Execute(new BackUpRequest(new BackupOptions { DataOnly = parsed.Flag("data-only") }), parsed.Flag("json")),
+            _ => throw new UsageException($"Unknown backup command: {action}. Use status or now."),
+        };
     }
 
     private static int Search(string[] args)

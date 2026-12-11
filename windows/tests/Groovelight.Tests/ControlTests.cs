@@ -83,8 +83,9 @@ public class ControlTests
         Assert.Equal("2025-06-18", old["result"]!["protocolVersion"]!.GetValue<string>());
         Assert.Null(server.Handle(JsonNode.Parse("""{"jsonrpc":"2.0","method":"notifications/initialized"}""")!, _ => { }));
         var tools = server.Handle(JsonNode.Parse("""{"jsonrpc":"2.0","id":3,"method":"tools/list"}""")!, _ => { })!["result"]!["tools"]!.AsArray();
-        Assert.Equal(18, tools.Count);
+        Assert.Equal(20, tools.Count);
         Assert.Contains(tools, tool => tool!["name"]!.GetValue<string>() == "preview_import");
+        Assert.Contains(tools, tool => tool!["name"]!.GetValue<string>() == "back_up_now");
         var unknown = server.Handle(JsonNode.Parse("""{"jsonrpc":"2.0","id":4,"method":"nope"}""")!, _ => { })!;
         Assert.Equal(-32601, unknown["error"]!["code"]!.GetValue<int>());
     }
