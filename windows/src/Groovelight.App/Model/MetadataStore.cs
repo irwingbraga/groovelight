@@ -211,67 +211,199 @@ public sealed class MetadataStore : Support.Observable
         public List<string> FailedWrites { get; } = [];
     }
 
+    /// <summary>Fixes being saved (this one and those waiting behind it), shown in the navigation pane while they run.</summary>
+    public sealed record ApplyProgress(int Done, int Total, bool WritesFiles);
+
+    private ApplyProgress? applyProgress;
+    public ApplyProgress? CurrentApply { get => applyProgress; private set => Set(ref applyProgress, value); }
+    private int pendingApplies;
+    public bool IsApplying => pendingApplies > 0;
+    /// <summary>Fixes waiting behind the one being saved.</summary>
+    public int QueuedApplies => Math.Max(0, pendingApplies - 1);
+    private Task lastApply = Task.CompletedTask;
+    /// <summary>"Stop After This Song" when quitting: the rest is left as it was.</summary>
+    private bool stopApplying;
+    /// <summary>Runs once the last fix is saved (closing the window when the user chose to quit when done).</summary>
+    public event Action? AppliesFinished;
+
     /// <summary>
-    /// Applies accepted changes. When writing to files is on, tags (and the cover) go into the files and the database
-    /// follows; files that cannot be written keep the fix as a database override.
+    /// Applies accepted changes. When writing to files is on, tags go into the files and the database follows; files that
+    /// cannot be written keep the fix as a database override. A new cover is kept in the library and, when writing to
+    /// files, saved once as the album folder's cover.jpg: embedding it would make the file outgrow the room kept for tags,
+    /// rewriting all of it (seconds a song on an external drive). It is embedded only in songs that share their folder with
+    /// songs not being fixed. Fixes run one after another, in the background: the dialogs close at once and the
+    /// navigation pane shows the progress. <paramref name="progress"/> hears how many songs are done out of how many.
     /// </summary>
     public async Task<ApplyResult> ApplyAsync(IReadOnlyDictionary<long, TrackMetadata> changes, byte[]? cover, IReadOnlyList<long> coverTrackIds,
                                               bool writeToFiles, Action<int, int>? progress = null)
     {
-        var result = new ApplyResult();
-        var keys = changes.Keys.Concat(coverTrackIds).Distinct().ToList();
-        var tracks = await Task.Run(() => Database.Read(db => db.FetchTracks($"SELECT * FROM track WHERE id IN ({string.Join(",", keys.DefaultIfEmpty(-1))})")));
-        var byId = tracks.Where(track => track.Id is not null).ToDictionary(track => track.Id!.Value);
-        string? coverHash = cover is null ? null : await Task.Run(() => model.Artwork.Store(cover));
-        var overrides = new Dictionary<long, TrackMetadata>();
-        var inFiles = new Dictionary<long, TrackMetadata>();
-        var ids = changes.Keys.Union(coverHash is null ? [] : coverTrackIds).ToList();
-        var done = 0;
-        progress?.Invoke(0, ids.Count);
-        foreach (var id in ids)
-        {
-            var metadata = changes.GetValueOrDefault(id) ?? new TrackMetadata();
-            // A cue track shares its audio file with the rest of the album: its fixes stay in the library.
-            if (!writeToFiles || !byId.TryGetValue(id, out var track) || track.IsCueTrack)
-            {
-                overrides[id] = metadata;
-            }
-            else
-            {
-                var embedCover = coverHash is not null && coverTrackIds.Contains(id) ? cover : null;
-                // Earlier fixes kept only in the database go into the file too, since its overrides are cleared after.
-                var toWrite = (track.GetOverrides() ?? new TrackMetadata()).Merging(metadata);
-                try
-                {
-                    var written = await Task.Run(() => TagWriter.Write(toWrite, track.Path, frontCover: embedCover));
-                    Database.UpdateFileInfo(id, written.FileSize, written.ModifiedAt);
-                    inFiles[id] = toWrite;
-                    result.Written++;
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or TagLib.CorruptFileException or TagLib.UnsupportedFormatException or NotSupportedException)
-                {
-                    result.FailedWrites.Add(Path.GetFileName(track.Path));
-                    overrides[id] = metadata;
-                }
-            }
-            progress?.Invoke(++done, ids.Count);
-        }
+        var previous = lastApply;
+        pendingApplies++;
+        OnPropertyChanged(nameof(IsApplying));
+        var task = RunAfter(previous, () => PerformApplyAsync(changes, cover, coverTrackIds, writeToFiles, progress));
+        lastApply = task;
+        ApplyResult result;
         try
         {
-            await Task.Run(() =>
-            {
-                Database.ApplyMetadata(overrides.Where(pair => !pair.Value.IsEmpty).ToDictionary(), asOverrides: true);
-                Database.ApplyMetadata(inFiles, asOverrides: false);
-                if (coverHash is not null) Database.SetFetchedArtwork(coverHash, coverTrackIds);
-            });
+            result = await task;
         }
-        catch (Microsoft.Data.Sqlite.SqliteException error)
+        finally
         {
-            result.FailedWrites.Add(error.Message);
+            pendingApplies--;
+            OnPropertyChanged(nameof(IsApplying));
+            if (pendingApplies == 0)
+            {
+                CurrentApply = null;
+                stopApplying = false;
+                AppliesFinished?.Invoke();
+            }
         }
-        result.Updated = ids.Count;
         return result;
     }
+
+    private static async Task<ApplyResult> RunAfter(Task previous, Func<Task<ApplyResult>> next)
+    {
+        try { await previous; } catch (Exception) { /* An earlier fix's failure is its own. */ }
+        return await next();
+    }
+
+    /// <summary>
+    /// Fix Metadata and Get Info: saves in the background (the dialogs have closed), tells about files that could not be
+    /// written, and reopens the album (maybe renamed) if its page is still the one shown.
+    /// </summary>
+    public async Task SaveInBackgroundAsync(IReadOnlyDictionary<long, TrackMetadata> changes, byte[]? cover, IReadOnlyList<long> ids,
+                                            bool writeToFiles, IReadOnlySet<string> albumKeys)
+    {
+        var result = await ApplyAsync(changes, cover, cover is null ? [] : ids, writeToFiles);
+        if (result.FailedWrites.Count > 0)
+            model.ErrorMessage = $"Could not write tags to {result.FailedWrites.Count} file(s): {string.Join(", ", result.FailedWrites.Take(3))}. The changes were saved in the library instead.";
+        await model.ReopenAlbumAsync(ids.FirstOrDefault(), albumKeys);
+    }
+
+    /// <summary>Stops after the song being written (quitting): the songs not reached are left as they were.</summary>
+    public void StopAfterCurrentSong()
+    {
+        if (IsApplying) stopApplying = true;
+    }
+
+    private async Task<ApplyResult> PerformApplyAsync(IReadOnlyDictionary<long, TrackMetadata> changes, byte[]? cover, IReadOnlyList<long> coverTrackIds,
+                                                      bool writeToFiles, Action<int, int>? progress)
+    {
+        var result = new ApplyResult();
+        if (stopApplying) return result;
+        var coverIds = coverTrackIds.ToHashSet();
+        var keys = changes.Keys.Concat(coverTrackIds).Distinct().ToList();
+        var (tracks, folderSongs) = await Task.Run(() => Database.Read(db =>
+        {
+            var tracks = db.FetchTracks($"SELECT * FROM track WHERE id IN ({string.Join(",", keys.DefaultIfEmpty(-1))})");
+            // The songs of each folder the cover goes to, to tell whether all of them get it.
+            var folderSongs = new Dictionary<string, HashSet<long>>(StringComparer.OrdinalIgnoreCase);
+            if (cover is null || !writeToFiles) return (tracks, folderSongs);
+            foreach (var folder in tracks.Where(track => track.Id is { } id && coverIds.Contains(id)).Select(FolderOf).OfType<string>()
+                                         .Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                var inside = db.FetchTracks("SELECT * FROM track WHERE (path >= ? AND path < ?) OR (audioPath >= ? AND audioPath < ?)",
+                                            folder + Path.DirectorySeparatorChar, folder + (char)(Path.DirectorySeparatorChar + 1),
+                                            folder + Path.DirectorySeparatorChar, folder + (char)(Path.DirectorySeparatorChar + 1));
+                folderSongs[folder] = inside.Where(track => string.Equals(FolderOf(track), folder, StringComparison.OrdinalIgnoreCase))
+                                            .Select(track => track.Id).OfType<long>().ToHashSet();
+            }
+            return (tracks, folderSongs);
+        }));
+        var byId = tracks.Where(track => track.Id is not null).ToDictionary(track => track.Id!.Value);
+        string? coverHash = cover is null ? null : await Task.Run(() => model.Artwork.Store(cover));
+        // Folders whose every song gets the cover take it as their cover file.
+        var coverFolders = folderSongs.Where(pair => pair.Value.IsSubsetOf(coverIds)).Select(pair => pair.Key)
+                                      .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var overrides = new Dictionary<long, TrackMetadata>();
+        var inFiles = new Dictionary<long, TrackMetadata>();
+        var fileInfo = new Dictionary<long, (long, DateTime)>();
+        // The library's own scans wait while files are rewritten: they would read them back and compete for the disk.
+        // Released once the database knows the files' new size and date, so the scans that follow skip them.
+        if (writeToFiles) model.Sync.HoldScans();
+        try
+        {
+            if (cover is not null && coverHash is not null)
+            {
+                foreach (var folder in coverFolders)
+                {
+                    try
+                    {
+                        await Task.Run(() => ArtworkCache.WriteFolderCover(cover, folder));
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                    {
+                        result.FailedWrites.Add($"{Path.GetFileName(folder)}/cover");
+                    }
+                }
+            }
+            // Songs that get the cover embedded (sharing a folder with others), or text fixes.
+            var embedIds = coverHash is null ? [] : coverIds.Where(id => byId.TryGetValue(id, out var track) && FolderOf(track) is { } folder
+                                                                         && !coverFolders.Contains(folder)).ToHashSet();
+            var ids = changes.Keys.Union(writeToFiles ? embedIds : []).ToList();
+            var done = 0;
+            var applied = 0;
+            CurrentApply = new ApplyProgress(0, ids.Count, writeToFiles);
+            progress?.Invoke(0, ids.Count);
+            foreach (var id in ids)
+            {
+                if (stopApplying) break;
+                applied++;
+                var metadata = changes.GetValueOrDefault(id) ?? new TrackMetadata();
+                // A cue track shares its audio file with the rest of the album: its fixes stay in the library.
+                if (!writeToFiles || !byId.TryGetValue(id, out var track) || track.IsCueTrack)
+                {
+                    overrides[id] = metadata;
+                }
+                else
+                {
+                    var embedCover = embedIds.Contains(id) ? cover : null;
+                    // Earlier fixes kept only in the database go into the file too, since its overrides are cleared after.
+                    var toWrite = (track.GetOverrides() ?? new TrackMetadata()).Merging(metadata);
+                    try
+                    {
+                        var written = await Task.Run(() => TagWriter.Write(toWrite, track.Path, frontCover: embedCover));
+                        fileInfo[id] = (written.FileSize, written.ModifiedAt);
+                        inFiles[id] = toWrite;
+                        result.Written++;
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or TagLib.CorruptFileException or TagLib.UnsupportedFormatException or NotSupportedException)
+                    {
+                        result.FailedWrites.Add(Path.GetFileName(track.Path));
+                        overrides[id] = metadata;
+                    }
+                }
+                done++;
+                CurrentApply = new ApplyProgress(done, ids.Count, writeToFiles);
+                progress?.Invoke(done, ids.Count);
+            }
+            // One write for every song at the end, rather than one per song waiting behind other writers each time.
+            try
+            {
+                await Task.Run(() =>
+                {
+                    Database.UpdateFileInfo(fileInfo);
+                    Database.ApplyMetadata(overrides.Where(pair => !pair.Value.IsEmpty).ToDictionary(), asOverrides: true);
+                    Database.ApplyMetadata(inFiles, asOverrides: false);
+                    if (coverHash is not null) Database.SetFetchedArtwork(coverHash, coverTrackIds);
+                });
+            }
+            catch (Microsoft.Data.Sqlite.SqliteException error)
+            {
+                result.FailedWrites.Add(error.Message);
+            }
+            result.Updated = applied;
+        }
+        finally
+        {
+            if (writeToFiles) model.Sync.ResumeScans();
+        }
+        return result;
+    }
+
+    /// <summary>The folder of a song's file (a cue track's audio file).</summary>
+    private static string? FolderOf(Track track) => Path.GetDirectoryName(track.FilePath);
 
     // MARK: Fetching missing info for the whole library
 

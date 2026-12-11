@@ -302,6 +302,9 @@ public sealed partial class AppModel : Support.Observable
     private async Task OpenLibraryRootsAsync()
     {
         var roots = await Task.Run(() => Database.Read(db => db.Roots()));
+    /// <summary>Rescans only these folders and returns when done (after an import, which knows where its songs went).</summary>
+    public Task RescanAndWaitAsync(IEnumerable<string> folders) => Sync.CheckFoldersAndWaitAsync(folders);
+
         foreach (var root in roots)
         {
             // Restored from another computer, or the folder moved: Settings, Library offers to locate it.
@@ -508,6 +511,13 @@ public sealed partial class AppModel : Support.Observable
     public async void GoToCurrentSong()
     {
         IsShowingNowPlaying = false;
+    /// <summary>After a fix saved in the background: reopens the album (maybe renamed) only if its page is still the one shown.</summary>
+    public async Task ReopenAlbumAsync(long trackId, IReadOnlySet<string> albumKeys)
+    {
+        if (Path.LastOrDefault() is not Route.Album shown || !albumKeys.Contains(shown.Summary.AlbumKey)) return;
+        await ShowAlbumContainingAsync(trackId);
+    }
+
         if (await CurrentTrackAsync() is not { } track) return;
         if (Selection.Kind is PageKind.Search or PageKind.Shelf) Selection = SidebarItem.Albums;
         ShowAlbum(track.AlbumKey);

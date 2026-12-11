@@ -33,8 +33,6 @@ public sealed class FixMetadataDialog(IReadOnlyList<Track> tracks)
     private readonly ContentControl candidateHost = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly ContentControl detail = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly CheckBox writeToFiles = new() { Content = "Write changes into the files" };
-    private readonly ProgressBar progress = new() { Width = 200, Visibility = Visibility.Collapsed };
-    private readonly TextBlock progressText = new() { VerticalAlignment = VerticalAlignment.Center };
     private List<MBRelease> candidates = [];
     private ReleaseMatch? match;
     private Dictionary<long, TrackMetadata> proposal = [];
@@ -44,7 +42,6 @@ public sealed class FixMetadataDialog(IReadOnlyList<Track> tracks)
     private string? coverSource;
     private bool isLoadingCover;
     private bool useCover = true;
-    private bool isApplying;
     private bool ready;
     private CancellationTokenSource? load;
     private ContentDialog? dialog;
@@ -81,18 +78,13 @@ public sealed class FixMetadataDialog(IReadOnlyList<Track> tracks)
         body.Height = 520;
         writeToFiles.IsChecked = model.Preferences.Bool(MetadataStore.WriteTagsKey);
         writeToFiles.Click += (_, _) => model.Preferences.Set(MetadataStore.WriteTagsKey, writeToFiles.IsChecked == true);
-        ToolTipService.SetToolTip(writeToFiles, "Off: fixes live in Groovelight's library only and survive rescans. On: tags and cover are saved into the audio files.");
-        var footer = Ui.Row(12, writeToFiles, progress, progressText);
+        ToolTipService.SetToolTip(writeToFiles, "Off: fixes live in Groovelight's library only and survive rescans. On: tags go into the audio files, and the cover is saved as the album folder's cover.jpg.");
+        var footer = Ui.Row(12, writeToFiles);
         var content = Ui.Column(12, header, Ui.Separator(), body, Ui.Separator(), footer);
         content.Width = 920;
         dialog.Content = content;
-        dialog.PrimaryButtonClick += async (_, args) =>
-        {
-            var deferral = args.GetDeferral();
-            await ApplyAsync();
-            deferral.Complete();
-        };
-        dialog.Closing += (_, args) => { if (isApplying) args.Cancel = true; };
+        // Saved in the background (the navigation pane shows the progress): the dialog closes at once.
+        dialog.PrimaryButtonClick += (_, _) => Apply();
         Search();
         await ContentDialogs.ShowAsync(dialog);
         load?.Cancel();
@@ -211,7 +203,7 @@ public sealed class FixMetadataDialog(IReadOnlyList<Track> tracks)
 
     private void UpdateButtons()
     {
-        if (dialog is not null) dialog.IsPrimaryButtonEnabled = !isApplying && ready && ChangeCount > 0;
+        if (dialog is not null) dialog.IsPrimaryButtonEnabled = ready && ChangeCount > 0;
     }
 
     private void ShowDetail()
@@ -412,23 +404,13 @@ public sealed class FixMetadataDialog(IReadOnlyList<Track> tracks)
 
     private int ChangeCount => Changes.Count + (useCover && cover is not null ? 1 : 0);
 
-    private async Task ApplyAsync()
+    private void Apply()
     {
-        isApplying = true;
-        UpdateButtons();
-        progress.Visibility = Visibility.Visible;
-        writeToFiles.Visibility = Visibility.Collapsed;
+        var changes = Changes;
+        var coverData = useCover ? cover : null;
+        var ids = tracks.Select(track => track.Id).OfType<long>().ToList();
+        var albumKeys = tracks.Select(track => track.AlbumKey).ToHashSet();
         var writes = writeToFiles.IsChecked == true;
-        var result = await model.Metadata.ApplyAsync(Changes, useCover ? cover : null, tracks.Select(track => track.Id).OfType<long>().ToList(), writes,
-            (done, total) => model.Queue.TryEnqueue(() =>
-            {
-                progress.Maximum = Math.Max(total, 1);
-                progress.Value = done;
-                progressText.Text = $"{(writes ? "Writing" : "Saving")} {Math.Min(done + 1, Math.Max(total, 1))} of {Math.Max(total, 1)} songs…";
-            }));
-        isApplying = false;
-        if (result.FailedWrites.Count > 0)
-            model.ErrorMessage = $"Could not write tags to {result.FailedWrites.Count} file(s): {string.Join(", ", result.FailedWrites.Take(3))}. The changes were saved in the library instead.";
-        await model.ShowAlbumContainingAsync(tracks.Select(track => track.Id).OfType<long>().FirstOrDefault());
+        _ = model.Metadata.SaveInBackgroundAsync(changes, coverData, ids, writes, albumKeys);
     }
 }

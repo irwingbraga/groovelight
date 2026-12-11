@@ -28,6 +28,8 @@ public sealed class LibrarySync : Support.Observable, IDisposable
     private readonly Dictionary<long, DateTime> lastNetworkCheck = [];
     private HashSet<string> networkFolders = new(StringComparer.OrdinalIgnoreCase);
     private Task? drain;
+    /// <summary>Holds on the watcher's scans (while tags are written into files): changes wait until the last one is released.</summary>
+    private int holds;
     private DispatcherQueueTimer? minuteTimer;
     private DispatcherQueueTimer? drivesTimer;
     private DispatcherQueueTimer? noteTimer;
@@ -93,6 +95,30 @@ public sealed class LibrarySync : Support.Observable, IDisposable
         }
     }
 
+    /// <summary>
+    /// Checks only these folders (in whichever library folders hold them) and returns when done (after an import, which
+    /// knows where its songs went: checking every file of every folder would compete with everything else for the disk).
+    /// </summary>
+    public async Task CheckFoldersAndWaitAsync(IEnumerable<string> paths)
+    {
+        var roots = (await AvailableRootsAsync()).Where(root => root.Id is not null).Select(root => (root.Id!.Value, root.Path)).ToList();
+        var work = new LibraryChanges(roots);
+        foreach (var path in paths) work.AddFolder(path);
+        foreach (var (rootId, scope) in work.Take()) await ScanAsync(rootId, scope);
+    }
+
+    /// <summary>
+    /// Holds the watcher's scans until <see cref="ResumeScans"/> (while Groovelight writes tags into files, so their changes
+    /// are not read back mid-write and the disk is left to the writes). Holds nest.
+    /// </summary>
+    public void HoldScans() => holds++;
+
+    public void ResumeScans()
+    {
+        holds = Math.Max(0, holds - 1);
+        Kick();
+    }
+
     /// <summary>Checks the folder of a song whose file could not be opened.</summary>
     public void CheckFolder(string path)
     {
@@ -119,7 +145,7 @@ public sealed class LibrarySync : Support.Observable, IDisposable
     /// <summary>Runs the waiting work, and whatever comes in meanwhile, until nothing is left.</summary>
     private void Kick()
     {
-        if (drain is not null || changes.IsEmpty) return;
+        if (holds > 0 || drain is not null || changes.IsEmpty) return;
         drain = DrainAsync();
     }
 
@@ -128,7 +154,7 @@ public sealed class LibrarySync : Support.Observable, IDisposable
         // A moment for a burst of events (copying an album) to arrive together.
         await Task.Delay(500);
         var total = new ScanSummary();
-        while (!changes.IsEmpty)
+        while (!changes.IsEmpty && holds == 0)
         {
             foreach (var (rootId, scope) in changes.Take())
             {

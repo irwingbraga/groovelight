@@ -107,6 +107,50 @@ public class ScannerTests
         Assert.All(tracks, track => Assert.True(track.PlayCount == 3 && track.IsLoved && track.Path.Contains("Renamed Album")));
     }
 
+    /// <summary>After writing tags: every file's new size and date, recorded in one go, keep the next scan from reading them again.</summary>
+    [Fact]
+    public async Task RewrittenFilesAreNotReadAgain()
+    {
+        using var scratch = new ScratchFolder();
+        AudioFixtures.CopyAll(scratch.Combine("Library"));
+        var (database, scanner, root, _) = Library(scratch.Combine("Library"), scratch.Combine("Artwork"));
+        using var _db = database;
+        await scanner.ScanAsync(root, cancellation: TestContext.Current.CancellationToken);
+        var tracks = database.Read(db => db.AllTracks());
+        Assert.True(tracks.Count >= 2);
+        var info = new Dictionary<long, (long, DateTime)>();
+        foreach (var track in tracks.Where(track => !track.IsCueTrack))
+        {
+            File.SetLastWriteTimeUtc(track.Path, DateTime.UtcNow.AddMinutes(2));
+            var file = new FileInfo(track.Path);
+            info[track.Id!.Value] = (file.Length, file.LastWriteTimeUtc);
+        }
+        database.UpdateFileInfo(info);
+        database.UpdateFileInfo(new Dictionary<long, (long, DateTime)>());
+        var summary = await scanner.ScanAsync(root, cancellation: TestContext.Current.CancellationToken);
+        Assert.Equal((0, 0, 0), (summary.Added, summary.Updated, summary.Removed));
+    }
+
+    /// <summary>A fixed album's cover saved as its folder's cover file, named after the image's format.</summary>
+    [Fact]
+    public void FolderCoversAreNamedAfterTheirFormat()
+    {
+        using var scratch = new ScratchFolder();
+        var png = AudioFixtures.PngData();
+        var written = ArtworkCache.WriteFolderCover(png, scratch.Path);
+        Assert.Equal("cover.png", Path.GetFileName(written));
+        Assert.Equal("cover.png", Path.GetFileName(ArtworkCache.FolderImage(scratch.Path)));
+        Assert.Equal(png, File.ReadAllBytes(written));
+        // The same name again replaces it, and an older cover of another format goes away.
+        File.WriteAllBytes(scratch.Combine("cover.jpg"), [0xFF, 0xD8, 0xFF, 0xE0]);
+        ArtworkCache.WriteFolderCover(png, scratch.Path);
+        Assert.Equal(["cover.png"], Directory.EnumerateFiles(scratch.Path).Select(Path.GetFileName));
+        var other = scratch.Combine("Other");
+        Directory.CreateDirectory(other);
+        byte[] jpeg = [0xFF, 0xD8, 0xFF, 0xE0, .. new byte[16]];
+        Assert.Equal("cover.jpg", Path.GetFileName(ArtworkCache.WriteFolderCover(jpeg, other)));
+    }
+
     [Fact]
     public async Task AMissingFolderRemovesNothing()
     {

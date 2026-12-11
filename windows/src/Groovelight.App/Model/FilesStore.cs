@@ -587,8 +587,12 @@ public sealed class ImportSession : Support.Observable
             Phase = new ImportPhase.Importing(index + 1, selected.Count);
         }
 
-        // Scan so the songs join the library, then record their ids for undo.
-        await model.RescanAndWaitAsync();
+        // Scan the folders the songs went to (and those they left, when moved within the library) so they join the
+        // library, then record their ids for undo.
+        var touched = entries.SelectMany(entry => new[] { entry.To, entry.From })
+                             .Select(path => System.IO.Path.GetDirectoryName(path)).OfType<string>()
+                             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        await model.RescanAndWaitAsync(touched);
         var paths = entries.Select(entry => entry.To).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var library = await Task.Run(() => model.Database.Read(db => db.AllTracks()));
         var ids = library.Where(track => paths.Contains(track.Path)).GroupBy(track => track.Path, StringComparer.OrdinalIgnoreCase)

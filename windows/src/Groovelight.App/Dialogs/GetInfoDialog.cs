@@ -74,12 +74,10 @@ public sealed class GetInfoDialog
             Content = Build(),
         };
         dialog.Resources["ContentDialogMaxWidth"] = 680.0;
-        dialog.PrimaryButtonClick += async (_, args) =>
+        dialog.PrimaryButtonClick += (_, args) =>
         {
-            var deferral = args.GetDeferral();
             args.Cancel = !IsValid;
-            if (IsValid) await SaveAsync();
-            deferral.Complete();
+            if (IsValid) Save();
         };
         await ContentDialogs.ShowAsync(dialog);
     }
@@ -336,18 +334,15 @@ public sealed class GetInfoDialog
         };
     }
 
-    private async Task SaveAsync()
+    /// <summary>Saves in the background (the navigation pane shows the progress): the dialog closes at once.</summary>
+    private void Save()
     {
         var metadata = Edits();
         var ids = tracks.Select(track => track.Id).OfType<long>().ToList();
         if (metadata.IsEmpty && newCover is null) return;
         var changes = metadata.IsEmpty ? new Dictionary<long, TrackMetadata>() : ids.ToDictionary(id => id, _ => metadata);
-        var result = await model.Metadata.ApplyAsync(changes, newCover, newCover is null ? [] : ids, writeToFiles.IsChecked == true);
-        if (result.FailedWrites.Count > 0)
-        {
-            model.ErrorMessage = $"Could not write tags to {result.FailedWrites.Count} file(s): {string.Join(", ", result.FailedWrites.Take(3))}. The changes were saved in the library instead.";
-        }
-        // The album may have been renamed: reopen its page under the new name.
-        await model.ShowAlbumContainingAsync(ids.FirstOrDefault());
+        // The album may be renamed: its page reopens under the new name, if it is still the one shown.
+        _ = model.Metadata.SaveInBackgroundAsync(changes, newCover, ids, writeToFiles.IsChecked == true,
+                                                 tracks.Select(track => track.AlbumKey).ToHashSet());
     }
 }

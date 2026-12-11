@@ -161,6 +161,37 @@ public sealed class ArtworkCache
         }
         foreach (var name in names)
         {
+    /// <summary>
+    /// Saves an album's cover beside its songs as cover.jpg (or .png, .webp, after the image's format), the name
+    /// <see cref="FolderImage"/> looks for first. An earlier cover.* image there goes to the Recycle Bin, so only the new one remains.
+    /// </summary>
+    public static string WriteFolderCover(byte[] data, string directory)
+    {
+        var extension = data.AsSpan().StartsWith((byte[])[0x89, 0x50, 0x4E, 0x47]) ? "png"
+            : data.Length >= 12 && data.AsSpan(0, 4).SequenceEqual("RIFF"u8) && data.AsSpan(8, 4).SequenceEqual("WEBP"u8) ? "webp" : "jpg";
+        var target = System.IO.Path.Combine(directory, $"cover.{extension}");
+        string[] extensions = [".jpg", ".jpeg", ".png", ".webp", ".heic"];
+        foreach (var old in System.IO.Directory.EnumerateFiles(directory).ToList())
+        {
+            if (System.IO.Path.GetFileNameWithoutExtension(old).Equals("cover", StringComparison.OrdinalIgnoreCase)
+                && extensions.Contains(System.IO.Path.GetExtension(old).ToLowerInvariant())
+                && !System.IO.Path.GetFileName(old).Equals(System.IO.Path.GetFileName(target), StringComparison.OrdinalIgnoreCase))
+            {
+                if (FileOrganizer.RecycleBin.Recycle(old) is null) TryDelete(old);
+            }
+        }
+        // Written beside it, then moved over it: a cover is never left half written.
+        var temporary = target + ".tmp";
+        File.WriteAllBytes(temporary, data);
+        File.Move(temporary, target, overwrite: true);
+        return target;
+    }
+
+    private static void TryDelete(string path)
+    {
+        try { File.Delete(path); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+
             var match = candidates.FirstOrDefault(file => System.IO.Path.GetFileNameWithoutExtension(file).Equals(name, StringComparison.OrdinalIgnoreCase));
             if (match is not null) return match;
         }

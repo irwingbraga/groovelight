@@ -499,7 +499,7 @@ public static class PageFactories
     public static Func<FrameworkElement>? NowPlaying { get; set; }
 }
 
-/// <summary>The navigation pane's footer: the background metadata job and New Playlist.</summary>
+/// <summary>The navigation pane's footer: metadata fixes being saved, the background metadata job and New Playlist.</summary>
 public sealed partial class StackPane : StackPanel
 {
     private readonly StackPanel job = new() { Spacing = 5, Padding = new Thickness(12, 8, 12, 0) };
@@ -538,3 +538,32 @@ public sealed partial class StackPane : StackPanel
         ToolTipService.SetToolTip(job, "Fetching missing library info in the background, one request at a time");
     }
 }
+    private readonly StackPanel applying = new() { Spacing = 5, Padding = new Thickness(12, 8, 12, 0) };
+        Children.Add(applying);
+        model.Metadata.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName is nameof(MetadataStore.CurrentApply) or nameof(MetadataStore.IsApplying)) UpdateApplying();
+        };
+        UpdateApplying();
+    /// <summary>Metadata fixes being saved in the background (the dialogs close at once).</summary>
+    private void UpdateApplying()
+    {
+        var metadata = AppModel.Current.Metadata;
+        applying.Children.Clear();
+        if (metadata.CurrentApply is not { } progress)
+        {
+            applying.Visibility = Visibility.Collapsed;
+            return;
+        }
+        applying.Visibility = Visibility.Visible;
+        var head = Ui.Grid("*,auto");
+        head.ColumnSpacing = 6;
+        head.Children.Add(Ui.Text(progress.WritesFiles ? "Writing tags" : "Saving fixes", "StrongText", 11));
+        head.Children.Add(Ui.Text($"{progress.Done} of {progress.Total}", "CaptionText", 11).At(1));
+        applying.Children.Add(head);
+        applying.Children.Add(new ProgressBar { Maximum = Math.Max(progress.Total, 1), Value = progress.Done });
+        var queued = metadata.QueuedApplies;
+        if (queued > 0) applying.Children.Add(Ui.Text(queued == 1 ? "Then 1 more fix" : $"Then {queued} more fixes", "SmallText", 10));
+        ToolTipService.SetToolTip(applying, "Saving metadata fixes in the background");
+    }
+
