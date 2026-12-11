@@ -102,6 +102,35 @@ public class PlayerTests
         Assert.Null(harness.Player.Current);
     }
 
+    /// <summary>The memory buffer: the next song is read into memory and played from there, still on the exact sample.</summary>
+    [Fact]
+    public void ReadsTheNextSongAheadAndPlaysItFromMemory()
+    {
+        using var harness = new Harness();
+        var items = new[] { Item(1, "tone.flac"), Item(2, "tone.wav"), Item(3, "tone-aac.m4a") };
+        // Off (the default): nothing is read into memory.
+        harness.Player.Play(items);
+        harness.Run(() => harness.Started.Count > 0, 0.2);
+        Assert.Null(harness.Player.ReadAhead.Data(items[1].Path));
+        harness.Player.Stop();
+        harness.Started.Clear();
+        harness.Output.Rendered.Clear();
+
+        harness.Player.ReadAhead.IsEnabled = true;
+        harness.Player.Play(items);
+        // The second song is read while the first plays; the third is not read yet.
+        for (var wait = 0; wait < 100 && harness.Player.ReadAhead.Data(items[1].Path) is null; wait++) Thread.Sleep(10);
+        Assert.NotNull(harness.Player.ReadAhead.Data(items[1].Path));
+        Assert.Null(harness.Player.ReadAhead.Data(items[2].Path));
+        harness.Run(() => harness.Player.State == PlaybackState.Stopped);
+        Assert.Equal([1L, 2, 3], harness.Started);
+        var expected = Decode("tone.flac").Concat(Decode("tone.wav")).ToArray();
+        Assert.Equal(expected, harness.Left()[..expected.Length]);
+        // Stopped: nothing is kept in memory.
+        Assert.Null(harness.Player.ReadAhead.Data(items[2].Path));
+        Assert.Null(harness.Player.LastError);
+    }
+
     [Fact]
     public void CrossfadesBetweenSongs()
     {

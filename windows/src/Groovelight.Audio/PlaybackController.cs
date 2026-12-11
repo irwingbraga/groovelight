@@ -62,6 +62,8 @@ public sealed class PlaybackController : INotifyPropertyChanged, IDisposable
 
     public SpectrumAnalyzer Analyzer { get; } = new();
     public PlayQueue Queue { get; } = new();
+    /// <summary>The next song read into memory while one plays (Settings, Playback, Memory Buffer); off by default.</summary>
+    public ReadAhead ReadAhead { get; } = new();
 
     public PlaybackController(IAudioOutput output, IPlayerDispatcher? dispatcher = null)
     {
@@ -284,6 +286,7 @@ public sealed class PlaybackController : INotifyPropertyChanged, IDisposable
         foreach (var deck in decks) deck.Stop();
         currentEntry = enqueuedEntry = null;
         enqueuedNext = null;
+        ReadAhead.Keep([]);
         State = PlaybackState.Stopped;
         CurrentTime = 0;
         ticker?.Dispose();
@@ -436,7 +439,10 @@ public sealed class PlaybackController : INotifyPropertyChanged, IDisposable
     {
         if (forPlayback) EnsureOutput(item);
         var format = output.Format ?? throw new InvalidOperationException("The output device is not available.");
-        var decoder = AudioDecoder.Open(item.Path, item.StartTime, item.EndTime, format.SampleRate);
+        // Read into memory ahead (the memory buffer): decoded from there, the disk is not read again.
+        var decoder = ReadAhead.Data(item.Path) is { } data
+            ? AudioDecoder.Open(data, item.Path, item.StartTime, item.EndTime, format.SampleRate)
+            : AudioDecoder.Open(item.Path, item.StartTime, item.EndTime, format.SampleRate);
         return new SourceEntry(item, decoder);
     }
 
@@ -516,8 +522,22 @@ public sealed class PlaybackController : INotifyPropertyChanged, IDisposable
 
     private void EnqueueNextForGapless()
     {
+        if (stopsAfterCurrentItem || Queue.NextForAutoAdvance is not { } next) return;
+        // Memory buffer: only the songs playing and next stay in memory; the next one is handed over once it is read.
+        if (ReadAhead.IsEnabled)
+        {
+            ReadAhead.Keep(Queue.Current is { } current ? [current.Path, next.Path] : [next.Path]);
+            if (!ReadAhead.IsReady(next.Path))
+            {
+                ReadAhead.Load(next.Path, () => dispatcher.Post(() =>
+                {
+                    if (State != PlaybackState.Stopped && enqueuedNext is null && Queue.NextForAutoAdvance == next) EnqueueNextForGapless();
+                }));
+                return;
+            }
+        }
         // A crossfade starts the next song on the other deck instead.
-        if (stopsAfterCurrentItem || Queue.NextForAutoAdvance is not { } next || ShouldCrossfade(next)) return;
+        if (ShouldCrossfade(next)) return;
         try
         {
             // Bit-perfect: a song at another rate waits for the device to switch (a short gap), so it is not enqueued.
@@ -785,6 +805,7 @@ public sealed class PlaybackController : INotifyPropertyChanged, IDisposable
             Queue.AdvanceAfterEnd();
             output.Pause();
             foreach (var deck in decks) deck.Stop();
+            ReadAhead.Keep([]);
             State = PlaybackState.Stopped;
             CurrentTime = 0;
             Duration = Queue.Current?.Duration ?? 0;
@@ -802,6 +823,7 @@ public sealed class PlaybackController : INotifyPropertyChanged, IDisposable
         else
         {
             output.Pause();
+            ReadAhead.Keep([]);
             State = PlaybackState.Stopped;
             CurrentTime = 0;
             ticker?.Dispose();

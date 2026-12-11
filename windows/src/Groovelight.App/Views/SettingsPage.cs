@@ -247,6 +247,14 @@ public sealed partial class SettingsPage : PageView
                 : "Plays songs exactly as they are in the files: the output device follows each song's sample rate and nothing in Groovelight changes the sound. Best with a USB DAC.",
             Toggle(player.BitPerfect, on => { Model.SetBitPerfect(on); Refresh(); }), ""));
         if (player.BitPerfect) panel.Children.Add(new Border { Style = Ui.Style("CardBorder"), Child = AudioQualityFlyout.OutputStatus() });
+        panel.Children.Add(Header("Memory Buffer"));
+        panel.Children.Add(new SettingsCard("Read the next song into memory",
+            "While a song plays, the next one is read whole into memory and plays from there, so a busy or slow drive (an external disk during a backup, a network share) cannot interrupt it. Uses memory for two songs at a time; songs over 400 MB still play from the drive.",
+            Toggle(player.ReadAhead.IsEnabled, on =>
+            {
+                player.ReadAhead.IsEnabled = on;
+                preferences.Set(PlaybackPrefs.ReadAhead, on);
+            }), ""));
 
         var adjustable = Ui.Column(4);
         adjustable.IsHitTestVisible = !player.BitPerfect;

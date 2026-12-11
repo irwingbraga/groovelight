@@ -247,15 +247,22 @@ public class SignalTests
     {
         using var scratch = new ScratchFolder();
         // BS.1770: a full scale 997 Hz sine on both channels of a stereo file measures 0 LUFS (-3.01 per channel).
-        var full = LoudnessMeter.Measure(Tone(scratch.Path, "full.wav", 1))!.Value;
+        var full = LoudnessMeter.Measure(Tone(scratch.Path, "full.wav", 1), token: TestContext.Current.CancellationToken)!.Value;
         Assert.True(Math.Abs(full) < 0.3, $"full scale measured {full} LUFS");
-        var quiet = LoudnessMeter.Measure(Tone(scratch.Path, "quiet.wav", 0.1f))!.Value;
+        var quiet = LoudnessMeter.Measure(Tone(scratch.Path, "quiet.wav", 0.1f), token: TestContext.Current.CancellationToken)!.Value;
         Assert.True(Math.Abs(quiet + 20) < 0.3, $"-20 dBFS measured {quiet} LUFS");
         Assert.True(Math.Abs(LoudnessMeter.Gain(quiet) - 2) < 0.3);
         // A region of the file (cue tracks): the same level.
-        var region = LoudnessMeter.Measure(Tone(scratch.Path, "region.wav", 0.1f), 1, 3)!.Value;
+        var region = LoudnessMeter.Measure(Tone(scratch.Path, "region.wav", 0.1f), 1, 3, token: TestContext.Current.CancellationToken)!.Value;
         Assert.True(Math.Abs(region + 20) < 0.3);
         // Silence has no loudness.
-        Assert.Null(LoudnessMeter.Measure(Tone(scratch.Path, "silent.wav", 0)));
+        Assert.Null(LoudnessMeter.Measure(Tone(scratch.Path, "silent.wav", 0), token: TestContext.Current.CancellationToken));
+        // The file's contents already in memory (the memory buffer): the same level.
+        var path = System.IO.Path.Combine(scratch.Path, "quiet.wav");
+        Assert.Equal(quiet, LoudnessMeter.Measure(path, data: File.ReadAllBytes(path), token: TestContext.Current.CancellationToken)!.Value, 6);
+        // Cancelled (the music started): it stops.
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        Assert.ThrowsAny<OperationCanceledException>(() => LoudnessMeter.Measure(path, token: cancelled.Token));
     }
 }

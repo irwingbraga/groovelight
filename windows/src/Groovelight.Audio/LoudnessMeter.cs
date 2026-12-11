@@ -12,14 +12,22 @@ public static class LoudnessMeter
     /// <summary>The gain (dB) that brings a song of <paramref name="loudness"/> LUFS to the reference.</summary>
     public static double Gain(double loudness) => ReferenceLufs - loudness;
 
-    /// <summary>Measures a file, or the region of it a cue track covers (seconds). Null for silence.</summary>
-    public static double? Measure(string path, double? start = null, double? end = null)
+    /// <summary>
+    /// Measures a file, or the region of it a cue track covers (seconds). Null for silence. <paramref name="data"/>, the
+    /// file's contents already in memory, spares reading the disk; cancelling throws <see cref="OperationCanceledException"/>.
+    /// </summary>
+    public static double? Measure(string path, double? start = null, double? end = null, byte[]? data = null,
+                                  CancellationToken token = default)
     {
-        using var decoder = AudioDecoder.Open(path, start, end);
+        using var decoder = data is null ? AudioDecoder.Open(path, start, end) : AudioDecoder.Open(data, path, start, end);
         var meter = new Meter(decoder.SampleRate, decoder.Channels);
         var buffer = new float[16_384 * decoder.Channels];
         int frames;
-        while ((frames = decoder.Read(buffer)) > 0) meter.Add(buffer, frames);
+        while ((frames = decoder.Read(buffer)) > 0)
+        {
+            token.ThrowIfCancellationRequested();
+            meter.Add(buffer, frames);
+        }
         return meter.IntegratedLoudness();
     }
 

@@ -30,6 +30,21 @@ public class AudioDecoderTests
         Assert.InRange(decoder.Duration, 0.95, 1.06);
     }
 
+    /// <summary>From memory (the memory buffer): every format decodes to the same samples as from the file, and seeks.</summary>
+    [Theory]
+    [MemberData(nameof(Formats))]
+    public void DecodesFromMemoryAsFromTheFile(string name)
+    {
+        float[] fromFile;
+        using (var decoder = AudioDecoder.Open(Fixture(name))) fromFile = DecodeAll(decoder);
+        var data = File.ReadAllBytes(Fixture(name));
+        using (var decoder = AudioDecoder.Open(data, Fixture(name))) Assert.Equal(fromFile, DecodeAll(decoder));
+        using var seeking = AudioDecoder.Open(data, Fixture(name));
+        seeking.Seek(0.5);
+        var after = new float[100 * seeking.Channels];
+        Assert.Equal(100, seeking.Read(after));
+    }
+
     [Theory]
     [InlineData("tone.flac", 16)]
     [InlineData("tone-hires.flac", 24)]

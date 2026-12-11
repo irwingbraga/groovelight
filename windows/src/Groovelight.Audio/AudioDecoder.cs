@@ -48,15 +48,30 @@ public sealed unsafe class AudioDecoder : IDisposable
     public long Position => position;
     public double Duration => Length < 0 ? 0 : (double)Length / SampleRate;
 
-    public static AudioDecoder Open(string path, double? start = null, double? end = null, int? outputSampleRate = null) =>
-        new(path, start, end, outputSampleRate);
+    /// <summary>The file's contents when it is decoded from memory (see <see cref="ReadAhead"/>).</summary>
+    private MemorySource? memory;
 
-    private AudioDecoder(string path, double? start, double? end, int? outputSampleRate)
+    public static AudioDecoder Open(string path, double? start = null, double? end = null, int? outputSampleRate = null) =>
+        new(path, null, start, end, outputSampleRate);
+
+    /// <summary>Decodes <paramref name="data"/>, the contents of the file at <paramref name="path"/>, without reading the disk.</summary>
+    public static AudioDecoder Open(byte[] data, string path, double? start = null, double? end = null, int? outputSampleRate = null) =>
+        new(path, data, start, end, outputSampleRate);
+
+    private AudioDecoder(string path, byte[]? data, double? start, double? end, int? outputSampleRate)
     {
         FFmpegLibraries.EnsureLoaded();
         try
         {
             AVFormatContext* context = null;
+            if (data is not null)
+            {
+                memory = new MemorySource(data);
+                context = ffmpeg.avformat_alloc_context();
+                context->pb = memory.Context;
+                context->flags |= ffmpeg.AVFMT_FLAG_CUSTOM_IO;
+            }
+            // With the contents in memory, the path is only a hint of the format (its extension).
             Check(ffmpeg.avformat_open_input(&context, path, null, null), path);
             format = context;
             Check(ffmpeg.avformat_find_stream_info(format, null), path);
@@ -253,6 +268,63 @@ public sealed unsafe class AudioDecoder : IDisposable
         if (resampler is not null) { var r = resampler; ffmpeg.swr_free(&r); resampler = null; }
         if (codec is not null) { var c = codec; ffmpeg.avcodec_free_context(&c); codec = null; }
         if (format is not null) { var f = format; ffmpeg.avformat_close_input(&f); format = null; }
+        // After the format: a custom source outlives the context reading it.
+        memory?.Dispose();
+        memory = null;
+    }
+
+    /// <summary>FFmpeg reading from a byte array instead of a file.</summary>
+    private sealed class MemorySource : IDisposable
+    {
+        private const int BufferSize = 64 * 1024;
+        private readonly byte[] data;
+        private long position;
+        // Kept as fields: FFmpeg holds pointers to these callbacks while the context lives.
+        private readonly avio_alloc_context_read_packet read;
+        private readonly avio_alloc_context_seek seek;
+        public AVIOContext* Context { get; private set; }
+
+        public MemorySource(byte[] data)
+        {
+            this.data = data;
+            read = Read;
+            seek = Seek;
+            var buffer = (byte*)ffmpeg.av_malloc(BufferSize);
+            Context = ffmpeg.avio_alloc_context(buffer, BufferSize, 0, null, read, null, seek);
+        }
+
+        private int Read(void* opaque, byte* target, int size)
+        {
+            var count = (int)Math.Min(size, data.Length - position);
+            if (count <= 0) return ffmpeg.AVERROR_EOF;
+            data.AsSpan((int)position, count).CopyTo(new Span<byte>(target, count));
+            position += count;
+            return count;
+        }
+
+        private long Seek(void* opaque, long offset, int whence)
+        {
+            if ((whence & ffmpeg.AVSEEK_SIZE) != 0) return data.Length;
+            long target = (whence & ~ffmpeg.AVSEEK_FORCE) switch
+            {
+                0 => offset,
+                1 => position + offset,
+                2 => data.Length + offset,
+                _ => -1,
+            };
+            if (target < 0 || target > data.Length) return -1;
+            position = target;
+            return target;
+        }
+
+        public void Dispose()
+        {
+            if (Context is null) return;
+            var context = Context;
+            ffmpeg.av_freep(&context->buffer);
+            ffmpeg.avio_context_free(&context);
+            Context = null;
+        }
     }
 }
 
