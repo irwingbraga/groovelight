@@ -337,6 +337,52 @@ public class NasBackupTests
     }
 
     [Fact]
+    public async Task ALibraryRestoredElsewhereIsRecognizedInTheBackupFolder()
+    {
+        using var setup = new Setup();
+        Assert.Null(LibraryMirror.Existing(setup.Nas));
+        await setup.RunAsync(now: new DateTime(2026, 12, 1, 3, 0, 0, DateTimeKind.Utc));
+        // Another computer (no manifest of its own), the library restored to another drive: the mirror is recognized...
+        File.Delete(setup.State);
+        var existing = LibraryMirror.Existing(setup.Nas);
+        Assert.True(existing is { TotalFiles: 3, FromBackupFolder: true });
+        Assert.Equal(new DateTime(2026, 12, 1, 3, 0, 0, DateTimeKind.Utc), existing!.Date);
+        // ...and its folder keeps its copies instead of copying them again beside them.
+        var moved = Path.Combine(setup.Base, "External", "FLAC");
+        Directory.CreateDirectory(Path.GetDirectoryName(moved)!);
+        Directory.Move(setup.Library, moved);
+        var report = await setup.RunAsync(new Dictionary<string, string?> { [moved] = moved });
+        Assert.True(report is { Copied: 0, Moved: 0, Removed: 0, TotalFiles: 3 });
+        Assert.Equal("FLAC", LibraryMirror.Manifest.Load(setup.State)!.Roots[moved]);
+    }
+
+    [Fact]
+    public void OnlyAnUnusedMirroredFolderOfTheSameNameIsAdopted()
+    {
+        var manifest = new LibraryMirror.Manifest { Roots = { [@"D:\Music"] = "Music", [@"D:\Audiobooks"] = "Audiobooks" } };
+        manifest.AdoptMovedRoots([@"E:\Music", @"D:\Audiobooks", @"E:\Podcasts"]);
+        Assert.Equal("Music", manifest.Roots[@"E:\Music"]);
+        Assert.False(manifest.Roots.ContainsKey(@"D:\Music"));
+        Assert.False(manifest.Roots.ContainsKey(@"E:\Podcasts"));
+        // Still in the library: kept for its own folder.
+        var both = new LibraryMirror.Manifest { Roots = { [@"D:\Music"] = "Music" } };
+        both.AdoptMovedRoots([@"D:\Music", @"E:\Music"]);
+        Assert.Equal("Music", both.Roots[@"D:\Music"]);
+        Assert.False(both.Roots.ContainsKey(@"E:\Music"));
+    }
+
+    [Fact]
+    public void TheNewestDataBackupsDate()
+    {
+        using var scratch = new ScratchFolder();
+        var destination = new BackupDestination(scratch.Path);
+        Assert.Null(destination.NewestBackupDate);
+        Directory.CreateDirectory(Path.Combine(destination.DataFolder, BackupDestination.FileName(new DateTime(2026, 12, 1, 3, 0, 0, DateTimeKind.Local))));
+        Directory.CreateDirectory(Path.Combine(destination.DataFolder, BackupDestination.FileName(new DateTime(2026, 12, 8, 3, 5, 0, DateTimeKind.Local))));
+        Assert.Equal(new DateTime(2026, 12, 8, 3, 5, 0, DateTimeKind.Local).ToUniversalTime(), destination.NewestBackupDate);
+    }
+
+    [Fact]
     public async Task CopyBackAWholeFolder()
     {
         using var setup = new Setup();

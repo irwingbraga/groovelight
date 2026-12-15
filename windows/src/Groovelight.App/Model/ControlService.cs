@@ -584,7 +584,9 @@ public sealed class ControlService
         {
             if (backup.MirrorReport is { } report)
             {
-                lines.Add($"Music: {report.TotalFiles:N0} files ({LibraryMirror.Bytes(report.TotalBytes)}), last run {report.Date.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)}: {report.Copied} copied, {report.Moved} moved, {report.Removed} set aside");
+                lines.Add(report.FromBackupFolder
+                    ? $"Music: {report.TotalFiles:N0} files ({LibraryMirror.Bytes(report.TotalBytes)}) in the backup folder, last backed up {report.Date.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)}"
+                    : $"Music: {report.TotalFiles:N0} files ({LibraryMirror.Bytes(report.TotalBytes)}), last run {report.Date.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)}: {report.Copied} copied, {report.Moved} moved, {report.Removed} set aside");
                 foreach (var (folder, why) in report.Skipped.OrderBy(pair => pair.Key, StringComparer.Ordinal)) lines.Add($"  Skipped {folder}: {why}");
             }
             else

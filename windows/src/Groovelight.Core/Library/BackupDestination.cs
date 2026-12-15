@@ -151,6 +151,19 @@ public sealed class BackupDestination(string path)
     public string? NewestBackup =>
         Backups(DataFolder).Concat(Backups(Path)).MaxBy(path => System.IO.Path.GetFileName(path), StringComparer.Ordinal);
 
+    /// <summary>When the newest backup in the folder was made (UTC; null when there is none).</summary>
+    public DateTime? NewestBackupDate
+    {
+        get
+        {
+            if (NewestBackup is not { } newest) return null;
+            try { return LibraryBackup.ReadManifest(newest).CreatedAt.ToUniversalTime(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or LibraryBackup.BackupException) { }
+            var stamp = System.IO.Path.GetFileName(newest)[Prefix.Length..^(LibraryBackup.FileExtension.Length + 1)];
+            return DateTime.TryParseExact(stamp, "yyyy-MM-dd HH.mm", CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var date) ? date.ToUniversalTime() : null;
+        }
+    }
+
     /// <summary>"Groovelight Backup 2026-11-11 03.00.groovelightbackup" (names sort by date; local time).</summary>
     public static string FileName(DateTime date) =>
         $"{Prefix}{(date.Kind == DateTimeKind.Utc ? date.ToLocalTime() : date).ToString("yyyy-MM-dd HH.mm", CultureInfo.InvariantCulture)}.{LibraryBackup.FileExtension}";

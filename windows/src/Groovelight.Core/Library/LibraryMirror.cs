@@ -60,6 +60,31 @@ public static class LibraryMirror
 
         public int FileCount(string name) => Files.Keys.Count(key => key.StartsWith(name + "/", StringComparison.Ordinal));
 
+        /// <summary>
+        /// Library folders now at another path (a restored library, a drive with another letter) keep their folder in
+        /// <c>Music</c>: a path the manifest does not know takes the one mirrored folder of the same name that no library
+        /// folder uses now, so its copies are not made again beside it.
+        /// </summary>
+        public void AdoptMovedRoots(IReadOnlyCollection<string> paths)
+        {
+            var current = paths.ToHashSet(StringComparer.Ordinal);
+            foreach (var path in paths.Where(path => !Roots.ContainsKey(path)).Order(StringComparer.Ordinal).ToList())
+            {
+                var name = BaseName(path);
+                var unused = Roots.Where(pair => !current.Contains(pair.Key) && string.Equals(BaseName(pair.Key), name, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (unused.Count != 1) continue;
+                Roots.Remove(unused[0].Key);
+                Roots[path] = unused[0].Value;
+            }
+        }
+
+        private static string BaseName(string path)
+        {
+            var trimmed = path.TrimEnd('/', '\\');
+            var slash = trimmed.LastIndexOfAny(['/', '\\']);
+            return slash >= 0 ? trimmed[(slash + 1)..] : trimmed;
+        }
+
         public static Manifest? Load(string path)
         {
             try { return File.Exists(path) ? JsonSerializer.Deserialize<Manifest>(File.ReadAllBytes(path), Json) : null; }
@@ -159,6 +184,7 @@ public static class LibraryMirror
     public static Plan MakePlan(Manifest manifest, IReadOnlyList<Source> sources, IReadOnlySet<string>? confirmed = null)
     {
         var plan = new Plan();
+        manifest.AdoptMovedRoots(sources.Select(source => source.Path).ToList());
         // Gone from the library, by size and date, to recognize the same file under a new name.
         var gone = new Dictionary<FileInfo, List<string>>();
         var arrived = new List<(string Key, FileInfo Info)>();
@@ -245,7 +271,21 @@ public static class LibraryMirror
         public List<string> Errors { get; set; } = [];
         public bool Finished { get; set; }
 
+        /// <summary>Read from the backup folder's manifest (a mirror made before, by this computer or another), not a run's.</summary>
+        public bool FromBackupFolder { get; set; }
+
         [JsonIgnore] public bool HasChanges => Copied + Moved + Removed + Repaired > 0;
+    }
+
+    /// <summary>What is in a backup folder's music mirror already (null when there is none): for a library pointed at it.</summary>
+    public static Report? Existing(string destination)
+    {
+        var manifest = Manifest.Load(Path.Combine(destination, FolderName, ManifestName));
+        if (manifest?.LastRun is not { } date || manifest.Files.Count == 0) return null;
+        return new Report
+        {
+            Date = date, TotalFiles = manifest.Files.Count, TotalBytes = manifest.Files.Values.Sum(entry => entry.Size), Finished = true, FromBackupFolder = true,
+        };
     }
 
     public abstract record Phase

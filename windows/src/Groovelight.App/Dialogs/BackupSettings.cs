@@ -218,7 +218,9 @@ internal static class BackupSettings
         else if (backup.MirrorReport is { } report)
         {
             lines.Children.Add(Ui.Text($"Last music backup {Format.DateTime(report.Date)}", "BodyText"));
-            lines.Children.Add(Ui.Text($"{report.TotalFiles:N0} files ({LibraryMirror.Bytes(report.TotalBytes)}); last time {report.Copied:N0} copied, {report.Moved:N0} moved, {report.Removed:N0} set aside", "SecondaryText"));
+            lines.Children.Add(Ui.Text(report.FromBackupFolder
+                ? $"{report.TotalFiles:N0} files ({LibraryMirror.Bytes(report.TotalBytes)}) in the backup folder; the next backup copies only what changed"
+                : $"{report.TotalFiles:N0} files ({LibraryMirror.Bytes(report.TotalBytes)}); last time {report.Copied:N0} copied, {report.Moved:N0} moved, {report.Removed:N0} set aside", "SecondaryText"));
             foreach (var (folder, why) in report.Skipped.OrderBy(pair => pair.Key, StringComparer.Ordinal))
                 lines.Children.Add(Ui.Text($"Skipped {Path.GetFileName(folder.TrimEnd('\\', '/'))}: {why}", "SecondaryText"));
             if (report.Errors.Count > 0)

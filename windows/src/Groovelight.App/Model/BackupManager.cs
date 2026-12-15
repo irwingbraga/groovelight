@@ -199,6 +199,8 @@ public sealed class BackupManager : Observable
     /// </summary>
     public void UseFolder(string folder)
     {
+        if (!string.Equals(Path.TrimEndingDirectorySeparator(ChosenFolder ?? ""), Path.TrimEndingDirectorySeparator(folder), StringComparison.OrdinalIgnoreCase))
+            ForgetLastBackups();
         Preferences.Set(FolderKey, folder);
         if (NasConnection.ShareOf(folder) is { } share) Preferences.Set(ServerKey, share);
         else Preferences.Remove(ServerKey);
@@ -214,8 +216,42 @@ public sealed class BackupManager : Observable
         Preferences.Remove(FolderKey);
         Preferences.Remove(ServerKey);
         TryDelete(MirrorState);
+        ForgetLastBackups();
         Status = new DestinationStatus.NotChosen();
         OnPropertyChanged(nameof(AutomaticFolder));
+    }
+
+    /// <summary>Another destination: the last backups were made elsewhere (the new folder's own are recognized, see <see cref="RecognizeBackupsAsync"/>).</summary>
+    private void ForgetLastBackups()
+    {
+        LastBackup = null;
+        Preferences.Remove(LastBackupKey);
+        MirrorReport = null;
+        Preferences.Remove(MirrorReportKey);
+        WriteNextBackup();
+    }
+
+    /// <summary>
+    /// The backups already in the chosen folder (a library restored, or pointed at a folder used before): the newest data
+    /// backup counts as the last one when this computer knows of none, and the music mirror's manifest tells what is in it.
+    /// </summary>
+    private async Task RecognizeBackupsAsync(BackupDestination destination)
+    {
+        var needsDate = LastBackup is null;
+        var needsMusic = MirrorReport is null;
+        if (!needsDate && !needsMusic) return;
+        var (date, report) = await Task.Run(() => (needsDate ? destination.NewestBackupDate : null, needsMusic ? LibraryMirror.Existing(destination.Path) : null));
+        if (date is { } found && LastBackup is null)
+        {
+            LastBackup = found;
+            Preferences.Set(LastBackupKey, found);
+            WriteNextBackup();
+        }
+        if (report is not null && MirrorReport is null)
+        {
+            MirrorReport = report;
+            Preferences.Set(MirrorReportKey, JsonSerializer.Serialize(report, LibraryMirror.Json));
+        }
     }
 
     // MARK: The NAS login
@@ -291,6 +327,7 @@ public sealed class BackupManager : Observable
             Status = await Task.Run(() => destination.IsWritable
                 ? (DestinationStatus)new DestinationStatus.Ready(DisplayName(folder), destination.AvailableCapacity)
                 : new DestinationStatus.Unavailable(NotWritable));
+            if (Status is DestinationStatus.Ready && !IsWorking) await RecognizeBackupsAsync(destination);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or NasConnection.Failure)
         {
