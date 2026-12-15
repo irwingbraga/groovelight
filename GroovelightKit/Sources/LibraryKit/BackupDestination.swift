@@ -132,6 +132,17 @@ public struct BackupDestination: Sendable {
         (Self.backups(in: dataFolder) + Self.backups(in: url)).max { $0.lastPathComponent < $1.lastPathComponent }
     }
 
+    /// When the newest backup in the folder was made (nil when there is none).
+    public var newestBackupDate: Date? {
+        guard let newest = newestBackup else { return nil }
+        if let manifest = try? LibraryBackup.manifest(of: newest) { return manifest.createdAt }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH.mm"
+        let stamp = newest.deletingPathExtension().lastPathComponent.dropFirst(Self.prefix.count)
+        return formatter.date(from: String(stamp))
+    }
+
     /// "Groovelight Backup 2026-11-11 03.00.groovelightbackup" (names sort by date).
     public static func fileName(for date: Date) -> String {
         let formatter = DateFormatter()

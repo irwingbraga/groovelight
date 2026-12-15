@@ -314,6 +314,9 @@ struct BackupSettings: View {
     }
 
     private static func describe(_ report: LibraryMirror.Report) -> String {
+        if report.fromBackupFolder == true {
+            return "\(report.totalFiles.formatted()) files, \(ByteCountFormatter.string(fromByteCount: report.totalBytes, countStyle: .file)) in the backup folder; the next backup copies only what changed"
+        }
         var parts = ["\(report.totalFiles.formatted()) files, \(ByteCountFormatter.string(fromByteCount: report.totalBytes, countStyle: .file))"]
         if report.copied > 0 { parts.append("\(report.copied.formatted()) copied") }
         if report.moved > 0 { parts.append("\(report.moved.formatted()) moved") }

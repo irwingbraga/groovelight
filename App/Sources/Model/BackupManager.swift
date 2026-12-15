@@ -239,6 +239,7 @@ final class BackupManager {
     /// Makes `url` the backup folder. On a NAS share, its address is kept for connecting with a login of Groovelight's
     /// own (and the user it was mounted as, as a start).
     func useFolder(_ url: URL, bookmark: Data) {
+        if openFolder?.standardizedFileURL.path != url.standardizedFileURL.path { forgetLastBackups() }
         closeFolder()
         let defaults = UserDefaults.standard
         defaults.set(bookmark, forKey: Keys.folder)
@@ -259,7 +260,35 @@ final class BackupManager {
         UserDefaults.standard.removeObject(forKey: Keys.folder)
         UserDefaults.standard.removeObject(forKey: Keys.server)
         try? FileManager.default.removeItem(at: Self.mirrorState)
+        forgetLastBackups()
         destinationStatus = .notChosen
+    }
+
+    /// Another destination: the last backups were made elsewhere (the new folder's own are recognized, see
+    /// `recognizeBackups(in:)`).
+    private func forgetLastBackups() {
+        lastBackup = nil
+        mirrorReport = nil
+        UserDefaults.standard.removeObject(forKey: Keys.lastBackup)
+        UserDefaults.standard.removeObject(forKey: Keys.mirrorReport)
+    }
+
+    /// The backups already in the chosen folder (a library restored, or pointed at a folder used before): the newest
+    /// data backup counts as the last one when this Mac knows of none, and the music mirror's manifest tells what is in it.
+    private func recognizeBackups(in destination: BackupDestination) async {
+        let needsDate = lastBackup == nil, needsMusic = mirrorReport == nil
+        guard needsDate || needsMusic else { return }
+        let (date, report) = await Task.detached(priority: .utility) {
+            (needsDate ? destination.newestBackupDate : nil, needsMusic ? LibraryMirror.existing(in: destination.url) : nil)
+        }.value
+        if let date, lastBackup == nil {
+            lastBackup = date
+            UserDefaults.standard.set(date, forKey: Keys.lastBackup)
+        }
+        if let report, mirrorReport == nil {
+            mirrorReport = report
+            if let data = try? JSONEncoder().encode(report) { UserDefaults.standard.set(data, forKey: Keys.mirrorReport) }
+        }
     }
 
     // MARK: - The NAS login
@@ -339,6 +368,7 @@ final class BackupManager {
                                    : .unavailable("Groovelight cannot write to this folder. Check its permissions on the NAS.")
         }.value
         destinationStatus = status
+        if case .ready = status, !isWorking { await recognizeBackups(in: destination) }
     }
 
     /// "Groovelight on Backups" (a folder on a NAS share or another disk), or its path on this Mac's own disk.

@@ -419,7 +419,9 @@ final class ControlService {
         if let error = result.lastError { lines.append("Last try failed: \(error)") }
         if result.music.enabled {
             if let report = backup.mirrorReport {
-                lines.append("Music: \(report.totalFiles.formatted()) files (\(ByteCountFormatter.string(fromByteCount: report.totalBytes, countStyle: .file))), last run \(report.date.formatted(date: .abbreviated, time: .shortened)): \(report.copied) copied, \(report.moved) moved, \(report.removed) set aside")
+                lines.append(report.fromBackupFolder == true
+                    ? "Music: \(report.totalFiles.formatted()) files (\(ByteCountFormatter.string(fromByteCount: report.totalBytes, countStyle: .file))) in the backup folder, last backed up \(report.date.formatted(date: .abbreviated, time: .shortened))"
+                    : "Music: \(report.totalFiles.formatted()) files (\(ByteCountFormatter.string(fromByteCount: report.totalBytes, countStyle: .file))), last run \(report.date.formatted(date: .abbreviated, time: .shortened)): \(report.copied) copied, \(report.moved) moved, \(report.removed) set aside")
                 for (folder, why) in report.skipped.sorted(by: { $0.key < $1.key }) { lines.append("  Skipped \(folder): \(why)") }
             } else {
                 lines.append("Music: not backed up yet")

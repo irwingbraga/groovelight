@@ -73,7 +73,6 @@ Groovelight for Windows backs up the same way, to the same folders and in the sa
 - **Folder:** Settings, Backup, Folder, Choose…: a folder on the share, as `\\dxp2800.local\Backups\Groovelight` (type it in the folder picker's address bar) or on a mapped drive.
 - **Connect to the NAS as:** `\\dxp2800.local\Backups`, the user and its password, then Save. The password goes in Windows Credential Manager ("Groovelight NAS: groovelight@dxp2800.local"). Groovelight connects with it when the share is not connected, for the session only (no drive letter is mapped). Windows allows one user per NAS at a time: when you are connected already in File Explorer as another user, that connection is used as it is.
 - **Also when Groovelight is closed:** a task in Task Scheduler ("Groovelight Backup") opens Groovelight hidden each hour of the night window, and it quits when the backup is done. The PC has to be on and you signed in (locked is fine); a night it was off or asleep runs as soon as it is on again. Uninstalling Groovelight removes the task.
-- **A backup folder used before:** choosing a folder that has backups in it already (a library restored, a new PC) shows them: the newest backup in `Data` counts as the last one, and Music shows the files copied there, so nothing is backed up again in a hurry. A library folder that is now somewhere else (another drive letter) keeps its copy in `Music`, by its name, instead of being copied again beside it.
 - **Quitting during a backup:** closing the window asks Quit When Done, Quit Now or Cancel, as on the Mac.
 - There are no notifications yet: a backup that fails or waits for you says so in Settings, Backup.
 
@@ -84,6 +83,8 @@ In Settings, Backups, Music, **Restore…**:
 - **Play from NAS:** the library folder's songs point at their copy on the NAS, with their play counts, playlists and ratings. For when a drive is lost or away: play from the NAS while you get a new one.
 - **Copy Back…:** copies the whole folder to a folder you choose (a new drive) and points the library at it.
 - **Removed songs:** albums removed in the last days, to put back where they were (Put Back).
+
+**A backup folder used before:** choosing a folder that has backups in it already (a library restored, a new Mac) shows them: the newest backup in `Data` counts as the last one, and Music shows the files copied there, so nothing is backed up again in a hurry. A library folder that is now somewhere else (another drive) keeps its copy in `Music`, by its name, instead of being copied again beside it. Choose the folder that holds `Data` and `Music` (`Groovelight`), not the share above it.
 
 **A new Mac:** restore the data backup (Restore… with the newest one in `Data`; Groovelight then asks for the `Data` folder too, for the covers beside it). Groovelight asks to locate each library folder: **Use NAS Copy** plays it from the NAS at once, or locate it on a drive.
 

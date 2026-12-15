@@ -164,6 +164,37 @@ struct LibraryMirrorTests {
         #expect(manifest.name(for: "/Volumes/A/Music") == "Music")
     }
 
+    @Test func aLibraryRestoredElsewhereIsRecognizedInTheBackupFolder() async throws {
+        let setup = try setup()
+        defer { try? fileManager.removeItem(at: setup.base) }
+        #expect(LibraryMirror.existing(in: setup.nas) == nil)
+        let made = Date(timeIntervalSince1970: 1_765_000_000)
+        _ = try await run(setup, now: made)
+        // Another Mac (no manifest of its own), the library restored to another drive: the mirror is recognized...
+        try fileManager.removeItem(at: setup.state)
+        let existing = try #require(LibraryMirror.existing(in: setup.nas))
+        #expect(existing.totalFiles == 3 && existing.fromBackupFolder == true && existing.date == made)
+        // ...and its folder keeps its copies instead of copying them again beside them.
+        let moved = setup.base.appendingPathComponent("External/FLAC")
+        try fileManager.createDirectory(at: moved.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fileManager.moveItem(at: setup.library, to: moved)
+        let report = try await run(setup, sources: [moved.path: moved])
+        #expect(report.copied == 0 && report.moved == 0 && report.removed == 0 && report.totalFiles == 3)
+        #expect(LibraryMirror.Manifest.load(from: setup.state)?.roots[moved.path] == "FLAC")
+    }
+
+    @Test func onlyAnUnusedMirroredFolderOfTheSameNameIsAdopted() {
+        var manifest = LibraryMirror.Manifest()
+        manifest.roots = ["/Volumes/Old/Music": "Music", "/Volumes/Old/Audiobooks": "Audiobooks"]
+        manifest.adoptMovedRoots(["/Volumes/New/Music", "/Volumes/Old/Audiobooks", "/Volumes/New/Podcasts"])
+        #expect(manifest.roots == ["/Volumes/New/Music": "Music", "/Volumes/Old/Audiobooks": "Audiobooks"])
+        // Still in the library: kept for its own folder.
+        var both = LibraryMirror.Manifest()
+        both.roots = ["/Volumes/Old/Music": "Music"]
+        both.adoptMovedRoots(["/Volumes/Old/Music", "/Volumes/New/Music"])
+        #expect(both.roots == ["/Volumes/Old/Music": "Music"])
+    }
+
     @Test func copyBackAWholeFolder() async throws {
         let setup = try setup()
         defer { try? fileManager.removeItem(at: setup.base) }

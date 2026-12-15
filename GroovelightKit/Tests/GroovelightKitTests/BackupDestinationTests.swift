@@ -123,4 +123,13 @@ struct BackupDestinationTests {
         #expect(destination.isWritable)
         #expect(destination.availableCapacity ?? 0 > 0)
     }
+
+    @Test func theNewestBackupsDate() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let destination = BackupDestination(url: folder)
+        #expect(destination.newestBackupDate == nil)
+        for night in [1, 8] { try destination.backUp(date: date(night, 3, 5), keep: 5) { try writePackage($0) } }
+        #expect(destination.newestBackupDate == date(8, 3, 5))
+    }
 }

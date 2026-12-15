@@ -62,6 +62,20 @@ public enum LibraryMirror {
             return name
         }
 
+        /// Library folders now at another path (a restored library, a drive mounted under another name) keep their folder
+        /// in `Music`: a path the manifest does not know takes the one mirrored folder of the same name that no library
+        /// folder uses now, so its copies are not made again beside it.
+        public mutating func adoptMovedRoots(_ paths: [String]) {
+            let current = Set(paths)
+            for path in paths.sorted() where roots[path] == nil {
+                let name = URL(fileURLWithPath: path).lastPathComponent
+                let unused = roots.filter { !current.contains($0.key) && URL(fileURLWithPath: $0.key).lastPathComponent.caseInsensitiveCompare(name) == .orderedSame }
+                guard unused.count == 1, let old = unused.first else { continue }
+                roots[old.key] = nil
+                roots[path] = old.value
+            }
+        }
+
         public func fileCount(in name: String) -> Int {
             files.keys.reduce(0) { $0 + ($1.hasPrefix(name + "/") ? 1 : 0) }
         }
@@ -164,6 +178,7 @@ public enum LibraryMirror {
     /// mirror even though they lost many files.
     public static func plan(manifest: inout Manifest, sources: [Source], confirmed: Set<String> = []) -> Plan {
         var plan = Plan()
+        manifest.adoptMovedRoots(sources.map(\.path))
         // Gone from the library, by size and date, to recognize the same file under a new name.
         var gone: [FileInfo: [String]] = [:]
         var arrived: [(key: String, info: FileInfo)] = []
@@ -245,12 +260,26 @@ public enum LibraryMirror {
         public var needsConfirmation: [Drop] = []
         public var errors: [String] = []
         public var finished = false
+        /// Read from the backup folder's manifest (a mirror made before, by this computer or another), not a run's.
+        public var fromBackupFolder: Bool?
 
         public init(date: Date = .now) {
             self.date = date
         }
 
         public var hasChanges: Bool { copied + moved + removed + repaired > 0 }
+    }
+
+    /// What is in a backup folder's music mirror already (nil when there is none): for a library pointed at it.
+    public static func existing(in destination: URL) -> Report? {
+        let url = destination.appendingPathComponent(folderName, isDirectory: true).appendingPathComponent(manifestName)
+        guard let manifest = Manifest.load(from: url), let date = manifest.lastRun, !manifest.files.isEmpty else { return nil }
+        var report = Report(date: date)
+        report.totalFiles = manifest.files.count
+        report.totalBytes = manifest.files.values.reduce(0) { $0 + $1.size }
+        report.finished = true
+        report.fromBackupFolder = true
+        return report
     }
 
     public enum Phase: Sendable {
